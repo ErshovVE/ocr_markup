@@ -19,19 +19,22 @@
   -Native writes .env.vlm with VLM_ENDPOINT for a backend run natively on the host.
   Then calls GET {backend}/models/status.
 #>
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = "Cpu")]
 param(
+  [Parameter(ParameterSetName = "Cpu")]
   [switch]$Cpu,
+  [Parameter(ParameterSetName = "Gpu")]
   [switch]$Gpu,
+  [Parameter(ParameterSetName = "Native")]
   [switch]$Native,
   [string]$BackendUrl = "http://localhost:8756"
 )
 
 $ErrorActionPreference = "Stop"
-$RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..")
+$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 Set-Location $RepoRoot
 
-if (-not ($Cpu -or $Gpu -or $Native)) { $Cpu = $true }
+$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 function Invoke-SelfCheck {
   Write-Host "`n== GET $BackendUrl/models/status =="
@@ -42,7 +45,7 @@ function Invoke-SelfCheck {
   }
 }
 
-if ($Native) {
+if ($PSCmdlet.ParameterSetName -eq "Native") {
   if (-not (Get-Command llama-server -ErrorAction SilentlyContinue)) {
     throw "llama-server.exe not found - install llama.cpp (build b11206 or newer)"
   }
@@ -53,15 +56,21 @@ if ($Native) {
   New-Item -ItemType Directory -Force $ModelsDir | Out-Null
   & python scripts\vlm\fetch_models.py $ModelsDir
   if ($LASTEXITCODE -ne 0) { throw "model download failed" }
-  # models.ini points at /models (container path) - substitute the local folder.
+  # models.ini points at /models (container path) - substitute the local folder literally in UTF-8 without BOM.
   $ModelsPrefix = ($ModelsDir -replace '\\', '/') + "/"
   $Preset = Join-Path $VlmDir "models.ini"
-  (Get-Content scripts\vlm\models.ini) -replace '= /models/', "= $ModelsPrefix" | Set-Content -Path $Preset -Encoding ascii
+  $RawPreset = [System.IO.File]::ReadAllText((Join-Path $RepoRoot "scripts\vlm\models.ini"), $Utf8NoBom)
+  $RenderedPreset = $RawPreset.Replace("= /models/", "= $ModelsPrefix")
+  [System.IO.File]::WriteAllText($Preset, $RenderedPreset, $Utf8NoBom)
   $ModelsMax = if ($env:VLM_MODELS_MAX) { $env:VLM_MODELS_MAX } else { "1" }
+  $LogOut = Join-Path $VlmDir "llama-server.log"
+  $LogErr = Join-Path $VlmDir "llama-server.err.log"
   Write-Host "Starting llama-server (router) on :8080..."
-  Start-Process -NoNewWindow llama-server -ArgumentList "--models-preset `"$Preset`" --models-max $ModelsMax --host 127.0.0.1 --port 8080"
-  Set-Content -Path (Join-Path $RepoRoot ".env.vlm") -Value "VLM_ENDPOINT=http://localhost:8080" -Encoding utf8
-  Write-Host "Wrote .env.vlm (VLM_ENDPOINT=http://localhost:8080) for a native backend"
+  Start-Process -NoNewWindow -FilePath "llama-server" `
+    -ArgumentList @("--models-preset", $Preset, "--models-max", $ModelsMax, "--host", "127.0.0.1", "--port", "8080") `
+    -RedirectStandardOutput $LogOut -RedirectStandardError $LogErr
+  [System.IO.File]::WriteAllText((Join-Path $RepoRoot ".env.vlm"), "VLM_ENDPOINT=http://localhost:8080`n", $Utf8NoBom)
+  Write-Host "Wrote .env.vlm (VLM_ENDPOINT=http://localhost:8080) for a native backend (logs: $LogOut)"
   Invoke-SelfCheck
   return
 }
@@ -71,7 +80,7 @@ if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
 }
 
 $ComposeProfile = "vlm-cpu"
-if ($Gpu) {
+if ($PSCmdlet.ParameterSetName -eq "Gpu") {
   if (-not (Get-Command nvidia-smi -ErrorAction SilentlyContinue)) {
     Write-Host "WARNING: nvidia-smi not found - the GPU profile likely will not start"
   }
@@ -79,8 +88,10 @@ if ($Gpu) {
 }
 
 & docker compose --profile $ComposeProfile up -d --force-recreate
+if ($LASTEXITCODE -ne 0) { throw "docker compose up failed (exit $LASTEXITCODE)" }
 Write-Host "Waiting for model downloads (init container vlm-models, slow on first run)..."
 & docker compose logs -f vlm-models
+if ($LASTEXITCODE -ne 0) { Write-Host "WARNING: docker compose logs exited with $LASTEXITCODE" }
 
 Write-Host "`nBackend in docker compose already targets llama-vlm by name (http://llama-vlm:8080)."
 Write-Host "Do not put VLM_ENDPOINT into .env - a localhost endpoint would break VLM mode."

@@ -1,17 +1,14 @@
 import streamlit as st
-from PIL import Image
 
+from src import image_ops  # noqa: F401 — выставляет Image.MAX_IMAGE_PIXELS
 from src.i18n import render_language_switch, t
 from src.ui.generation_view import render_generation_mode
 from src.ui.manual_mode import render_manual_mode
 
-# Потолок против decompression-bomb (картинки из произвольной рабочей папки).
-Image.MAX_IMAGE_PIXELS = 64_000_000
-
 st.set_page_config(layout="wide", page_title="OCR Markup / Разметка OCR")
 
 
-def init_session_state():
+def init_session_state() -> None:
     """Инициализирует session state"""
     defaults = {
         "manager": None,
@@ -30,7 +27,7 @@ def init_session_state():
             st.session_state[key] = value
 
 
-def render_mode_landing():
+def render_mode_landing() -> None:
     """Отрисовывает стартовый экран с выбором режима работы"""
     st.subheader(t("mode_landing_subheader"))
     col1, col2 = st.columns(2)
@@ -44,7 +41,7 @@ def render_mode_landing():
             st.rerun()
 
 
-def main():
+def main() -> None:
     # Компактный CSS
     st.markdown(
         """

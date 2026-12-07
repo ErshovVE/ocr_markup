@@ -18,6 +18,8 @@ import pypdfium2 as pdfium
 from backend import text_layer_quality
 
 PDF_RENDER_DPI = 200
+PDF_MAX_RENDER_PIXELS = 64_000_000
+_CONTROL_WS_RE = re.compile(r"[\r\n\t]+")
 # Поле вокруг рамки строки из текстового слоя, пиксели рендера: случайное для
 # каждой стороны каждой строки (включительные диапазоны). Рамка слоя идёт
 # впритык к буквам и чуть смещена относительно краски — без поля кроп срезал
@@ -59,11 +61,20 @@ class TextLine:
 
 def render_page(page: pdfium.PdfPage, dpi: int = PDF_RENDER_DPI) -> np.ndarray:
     """Рендерит страницу PDF в numpy-изображение (RGB) при заданном DPI"""
-    bitmap = page.render(scale=dpi / 72)
+    scale = dpi / 72
+    width, height = page.get_size()
+    est_pixels = int(width * scale) * int(height * scale)
+    if est_pixels > PDF_MAX_RENDER_PIXELS:
+        raise ValueError(
+            f"Страница PDF слишком велика для рендера ({est_pixels} px > {PDF_MAX_RENDER_PIXELS})"
+        )
+    bitmap = page.render(scale=scale)
     return np.array(bitmap.to_pil().convert("RGB"))
 
 
-def _page_to_pixel(page: pdfium.PdfPage, x: float, y: float, width: int, height: int):
+def _page_to_pixel(
+    page: pdfium.PdfPage, x: float, y: float, width: int, height: int
+) -> Tuple[int, int]:
     """Точка PDF user space → пиксель картинки render_page() размера width×height.
 
     Через pdfium FPDF_PageToDevice: он применяет ту же матрицу, что и рендер,
@@ -77,14 +88,14 @@ def _page_to_pixel(page: pdfium.PdfPage, x: float, y: float, width: int, height:
 
 def _pixel_rect(
     page: pdfium.PdfPage,
-    left,
-    bottom,
-    right,
-    top,
+    left: float,
+    bottom: float,
+    right: float,
+    top: float,
     width: int,
     height: int,
     pad: Tuple[int, int, int, int] = (0, 0, 0, 0),
-):
+) -> List[List[int]]:
     """Прямоугольник PDF user space → осевой прямоугольник в пикселях
     [[x0,y0],[x1,y0],[x1,y1],[x0,y1]] (углы после поворота нормализуются)."""
     corners = [
@@ -176,7 +187,7 @@ def extract_page_text_lines(
         result: List[TextLine] = []
         for indices in _chars_by_text_object(textpage):
             chars = [textpage.get_text_range(i, 1) for i in indices]
-            text = _restore_hyphens("".join(chars)).strip()
+            text = _CONTROL_WS_RE.sub(" ", _restore_hyphens("".join(chars))).strip()
             if not text:
                 continue
 

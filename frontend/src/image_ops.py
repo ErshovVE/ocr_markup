@@ -1,7 +1,10 @@
 import os
+from typing import Optional
 
 import streamlit as st
 from PIL import Image
+
+from src.i18n import t
 
 # Потолок против decompression-bomb: крафтовая огромная картинка из
 # произвольной папки иначе раздувает память при декоде. За 2× порога PIL
@@ -10,32 +13,36 @@ Image.MAX_IMAGE_PIXELS = 64_000_000
 
 
 @st.cache_data
+def _load_and_resize_cached(
+    image_path: str, max_height: int = 100, max_width: int = 1000
+) -> Image.Image:
+    """Внутренний кэшируемый загрузчик: при ошибке бросает исключение,
+    чтобы st.cache_data не кэшировал None на временный сбой."""
+    with Image.open(image_path) as raw:
+        image = raw.convert("RGB")
+    w, h = image.size
+    scale = min(max_height / h, max_width / w)
+    new_w = max(1, int(w * scale))
+    new_h = max(1, int(h * scale))
+    return image.resize((new_w, new_h), Image.Resampling.LANCZOS)
+
+
 def load_and_resize_image(
     image_path: str, max_height: int = 100, max_width: int = 1000
-):
-    """Загружает и изменяет размер изображения с кэшированием"""
+) -> Optional[Image.Image]:
+    """Загружает и изменяет размер изображения с кэшированием."""
     try:
-        image = Image.open(image_path).convert("RGB")
-        w, h = image.size
-
-        scale = min(max_height / h, max_width / w)
-        new_w, new_h = int(w * scale), int(h * scale)
-
-        return image.resize((new_w, new_h), Image.Resampling.LANCZOS)
+        return _load_and_resize_cached(image_path, max_height=max_height, max_width=max_width)
     except Exception as e:
-        st.error(f"Ошибка загрузки изображения: {e}")
+        st.error(t("image_load_error", err=e))
         return None
 
 
-def _lossless_save_kwargs(ext: str) -> dict:
-    """Параметры save() при повороте, чтобы не пережимать картинку.
+load_and_resize_image.clear = _load_and_resize_cached.clear  # type: ignore[attr-defined]
 
-    Дефолты Pillow — lossy: WEBP quality=80, JPEG quality=75 с субдискретизацией
-    цвета, и каждый поворот мылил кроп заново. WebP (формат кропов авторазметки)
-    сохраняем без потерь (lossless=True — аналог quality=101 в OpenCV; сам
-    Pillow quality>100 не принимает). JPEG без потерь в Pillow не пересохранить,
-    поэтому — максимум качества без субдискретизации. PNG/BMP/TIFF и так без
-    потерь. Формат не меняем: путь картинки записан в rec.txt."""
+
+def _lossless_save_kwargs(ext: str) -> dict:
+    """Параметры save() при повороте, чтобы не пережимать картинку."""
     ext = ext.lower()
     if ext == ".webp":
         return {"lossless": True, "quality": 100}
@@ -47,15 +54,9 @@ def _lossless_save_kwargs(ext: str) -> dict:
 # NOTE: load_and_resize_image.clear() only works because both functions live
 # in this module — see docs/architecture.md
 def rotate_image(image_path: str, direction: str) -> bool:
-    """Поворачивает изображение на 90 градусов.
-
-    Пишет во временный файл рядом и атомарно подменяет оригинал — на Windows
-    Image.open держит хендл лениво, и save() в тот же путь периодически падал
-    PermissionError, оставляя единственную копию картинки битой (бэкапа, в
-    отличие от правок аннотаций, здесь нет).
-    """
+    """Поворачивает изображение на 90 градусов и атомарно подменяет оригинал."""
     base, ext = os.path.splitext(image_path)
-    tmp_path = f"{base}.rot.tmp{ext}"  # тот же ext — PIL сам выберет формат по нему
+    tmp_path = f"{base}.rot.tmp{ext}"
     try:
         with Image.open(image_path) as image:
             image.load()
@@ -71,5 +72,5 @@ def rotate_image(image_path: str, direction: str) -> bool:
                 os.remove(tmp_path)
             except OSError:
                 pass
-        st.error(f"Ошибка поворота: {e}")
+        st.error(t("image_rotate_error", err=e))
         return False

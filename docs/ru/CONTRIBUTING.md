@@ -33,7 +33,7 @@ pip install -r requirements-dev.txt        # pytest, ruff — общие для 
 | Команда | Назначение |
 |---|---|
 | `cd frontend && streamlit run app.py --server.enableXsrfProtection=false` | Запуск frontend в dev-режиме |
-| `uvicorn backend.main:app --reload` (из корня репозитория) | Запуск backend в dev-режиме |
+| `uvicorn backend.main:app --host 127.0.0.1 --port 8756 --reload` (из корня репозитория) | Запуск backend в dev-режиме |
 | `pytest` | Запуск всех тестов (`frontend/tests/` + `backend/tests/`, см. `testpaths` в `pyproject.toml`) |
 | `pytest --cov=src --cov=backend --cov-report=term-missing` | Тесты с покрытием |
 | `ruff check .` | Линтер (репозиторий целиком) |
@@ -43,7 +43,7 @@ pip install -r requirements-dev.txt        # pytest, ruff — общие для 
 | `docker compose --profile vlm-cpu up -d` / `--profile vlm-gpu` | Сервер llama.cpp для `mode="vlm"`; или `./scripts/vlm/setup.sh --cpu\|--gpu\|--native` (`scripts/vlm/setup.ps1` на Windows) |
 | `python scripts/vlm/fetch_models.py <папка_моделей>` | Скачать GGUF-модели VLM из `scripts/vlm/models.ini` |
 | `python -m backend.degrade --input <pdf\|папка> --out <папка> [--page-share 1] [--seed 0]` | Предпросмотр порчи страниц PDF (WebP без потерь + `pages.jsonl`), см. `backend/README.md` |
-| `python scripts/scrape/commons.py --out data/commons` | Скачать датасет документов с Wikimedia Commons |
+| `python scripts/scrape/commons.py --out data/commons --category "..."` | Скачать датасет документов с Wikimedia Commons (нужен `--category` или `--search`) |
 | `python scripts/scrape/stroyinf.py --out data/stroyinf --limit 50` | Скачать PDF стандартов со stroyinf (советские, год <= 1991) |
 | `python scripts/scrape/stroyinf.py --out data/stroyinf_modern --min-year 1992 --max-year 2100` | То же для современных (любой диапазон лет) |
 | `pip-audit -r backend/requirements.txt` | Проверка зависимостей на известные уязвимости |
@@ -66,13 +66,13 @@ Manual UI-флоу Streamlit-приложения всё равно нужно �
 - Пользовательские строки UI идут через `frontend/src/i18n.py::t()` (RU/EN) —
   для новой строки UI нужен ключ в обоих языках, а не хардкод. Комментарии и
   docstring в коде остаются на русском — по существующему соглашению
-- Без `frozen=True` на dataclass — сохраняется намеренно (см. `docs/architecture.md`)
+- Без `frozen=True` на dataclass — сохраняется намеренно (см. `docs/adr/0004-no-typing-modernization.md`)
 
 ## Чеклист перед PR
 
 - [ ] `ruff check .` и `ruff format .` без ошибок
 - [ ] `pytest` зелёный
-- [ ] Если менялся формат данных (`rec.txt`, `status_cache.txt`, `handwritten.txt`,
+- [ ] Если менялся формат данных (`rec.txt`, `review.txt`, `status_cache.txt`, `handwritten.txt`,
       `.backups/metadata.json`, `good.txt`/`needs_review.txt`) — обновлён
       `docs/architecture.md` и/или `docs/CODEMAPS/data.md`
 - [ ] Если менялись роуты `backend/main.py` — обновлён `backend/README.md` и/или

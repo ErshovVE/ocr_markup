@@ -9,21 +9,26 @@ so BOTH app.py and the whole src/ package must be bundled as data.
 """
 import subprocess
 import sys
+from pathlib import Path
 
 SEP = ";" if sys.platform == "win32" else ":"
 ADD_DATA = [f"app.py{SEP}.", f"src{SEP}src"]
 
 CMD = [
-    sys.executable, "-m", "PyInstaller",
+    sys.executable,
+    "-m",
+    "PyInstaller",
     "--onefile",
     "wrapper.py",
-    "--hidden-import", "streamlit",
-    "--copy-metadata", "streamlit",
-    "--collect-submodules", "streamlit",
-    "--collect-all", "streamlit",
+    "--hidden-import",
+    "streamlit",
+    "--copy-metadata",
+    "streamlit",
+    "--collect-all",
+    "streamlit",
 ]
 for entry in ADD_DATA:
     CMD += ["--add-data", entry]
 
 if __name__ == "__main__":
-    subprocess.run(CMD, check=True)
+    subprocess.run(CMD, check=True, cwd=Path(__file__).resolve().parent)

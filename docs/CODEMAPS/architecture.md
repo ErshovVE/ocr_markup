@@ -1,4 +1,4 @@
-<!-- Generated: 2026-10-06 | Files scanned: 64 py (backend 20, frontend 14, scripts 3, tests) + compose/Dockerfiles | Token estimate: ~750 -->
+<!-- Generated: 2026-12-07 | Files scanned: backend 20 py (+ 18 tests), frontend 14 py (+ 7 tests), scripts 4 py + compose/Dockerfiles | Token estimate: ~750 -->
 
 # Architecture
 
@@ -11,7 +11,7 @@ frontend/ (Streamlit)  ──HTTP (CONSENSUS_BACKEND_URL, default http://127.0.0
   POST /jobs/{id}/cancel, GET /jobs/status_snapshot,                                     ├─ mode=consensus → pipeline.py
   GET /models/status, POST /models/prepare, GET /jobs/active                            └─ mode=vlm       → pipeline_vlm.py
                                                                                              └─HTTP─▶ llama-server (VLM_ENDPOINT)
-                  flat files in output_dir: good.txt / needs_review.txt / debug.jsonl /
+                  flat files in output_dir: good.txt / needs_review.txt / review.txt / debug.jsonl /
                   degrade.jsonl / crops/{N//10000}/image_NNNNN.webp / _job_status.json
                   + labeling files: rec.txt / status_cache.txt / handwritten.txt / .backups/
 ```

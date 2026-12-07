@@ -18,9 +18,11 @@ VLM_MODELS (переменная окружения) — подмножеств�
 PaddlePaddle/PaddleOCR-VL-1.6-GGUF: gguf_set_metadata.py ... --force).
 """
 
+import argparse
 import os
 import subprocess
 import sys
+from typing import List, Optional, Sequence
 
 # имя пресета: (HF-репозиторий, коммит, [модель, mmproj])
 MODELS = {
@@ -56,15 +58,15 @@ SPOTTING_MAX_PIXELS_KEY = "clip.vision.image_max_pixels"
 SPOTTING_MAX_PIXELS = 1605632
 
 
-def selected_models(env_value: str) -> list:
-    """Имена пресетов из VLM_MODELS (через запятую); пусто — все."""
-    names = [name.strip() for name in env_value.split(",") if name.strip()]
-    if not names:
+def selected_models(env_value: str) -> List[str]:
+    """Имена пресетов из VLM_MODELS (через запятую, без дубликатов); пусто — все."""
+    raw = [name.strip() for name in env_value.split(",") if name.strip()]
+    if not raw:
         return list(MODELS)
-    unknown = sorted(set(names) - set(MODELS))
+    unknown = sorted(set(raw) - set(MODELS))
     if unknown:
         raise SystemExit(f"Неизвестные модели в VLM_MODELS: {unknown}; доступны: {list(MODELS)}")
-    return names
+    return list(dict.fromkeys(raw))
 
 
 def download(dest_root: str, name: str) -> None:
@@ -81,10 +83,11 @@ def download(dest_root: str, name: str) -> None:
         hf_hub_download(repo, filename, revision=revision, local_dir=target_dir)
 
 
-def _read_int_field(path: str, key: str):
+def _read_int_field(path: str, key: str) -> Optional[int]:
     from gguf import GGUFReader
 
-    field = GGUFReader(path).get_field(key)
+    reader = GGUFReader(path)
+    field = reader.get_field(key)
     if field is None:
         return None
     return int(field.parts[field.data[0]][0])
@@ -93,7 +96,7 @@ def _read_int_field(path: str, key: str):
 def patch_paddle_mmproj(dest_root: str) -> None:
     """Spotting у PaddleOCR-VL в llama.cpp требует image_max_pixels = 1605632."""
     name, filename = PADDLE_MMPROJ
-    path = os.path.join(dest_root, name, filename)
+    path = os.path.join(os.path.abspath(dest_root), name, filename)
     current = _read_int_field(path, SPOTTING_MAX_PIXELS_KEY)
     if current is None:
         raise SystemExit(f"В {path} нет ключа {SPOTTING_MAX_PIXELS_KEY} — формат mmproj изменился")
@@ -115,15 +118,15 @@ def patch_paddle_mmproj(dest_root: str) -> None:
     )
 
 
-def main() -> None:
-    if len(sys.argv) != 2:
-        raise SystemExit("usage: fetch_models.py <папка_моделей>")
-    dest_root = sys.argv[1]
+def main(argv: Optional[Sequence[str]] = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("dest_root", help="папка для сохранения GGUF-моделей")
+    args = parser.parse_args(argv)
     names = selected_models(os.environ.get("VLM_MODELS", ""))
     for name in names:
-        download(dest_root, name)
+        download(args.dest_root, name)
     if PADDLE_MMPROJ[0] in names:
-        patch_paddle_mmproj(dest_root)
+        patch_paddle_mmproj(args.dest_root)
     print(f"Готово: {', '.join(names)}", flush=True)
 
 

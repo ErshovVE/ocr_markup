@@ -27,10 +27,7 @@ original hardcoded behavior. With `min_agree >= 2` the only way into
 `good.txt` is ≥ `min_agree` engines returning **character-for-character
 identical** text; otherwise the line goes to `needs_review.txt` no matter how
 confident a single engine is (its text — `preferred_model` if it returned
-something, else the best by score — is kept as a hint). `score_threshold`
-only matters when `min_agree <= 1`: the single confident engine wins (or
-`preferred_model`/best by score, see `backend/consensus.py::vote`).
-`preferred_model` must be included in `engines`.
+something, else the best by score — is kept as a hint). `score_threshold` decides `"good"` when `min_agree <= 1` (the single confident engine wins, or `preferred_model`/best by score) and also marks `diverged` when `min_agree >= 2` (2+ engines independently confident with different texts, see `backend/consensus.py::vote`). `preferred_model` must be included in `engines`.
 
 Recognition is batched per page: the detected lines are cropped once
 (bbox over all polygon vertices, clamped to the image) and every selected
@@ -49,7 +46,7 @@ The tell is a newline (`\n`) in the text any recognition engine returned for
 that box. In that case the line doesn't end up in either `good.txt` or
 `needs_review.txt`, the crop isn't saved — it's simply skipped, and a message
 about it goes into `error_count`/`errors` (`GET /status/{job_id}`, see below)
-and into the backend console (see `backend/pipeline.py::_process_boxes`).
+and into the backend console (see `backend/pipeline.py::_write_voted_line`).
 With other `detector_engine` values this check doesn't run.
 
 Recognition by default (`lang="ru"`) uses the Cyrillic model
@@ -89,13 +86,13 @@ uvicorn backend.main:app --host 127.0.0.1 --port 8756
 The service only listens on `127.0.0.1` — no authentication and, by default,
 no restriction on the accepted `input_dir`/`output_dir` (any path the process
 can reach will be read/overwritten). This is a deliberate trade-off for a
-local, single-user spike (see the PRD, "Won't Building" section, and
-`docs/adr/0002`); don't run it on a shared/multi-user machine as-is.
+local, single-user spike (see `docs/adr/0002-backend-no-auth-local-spike.md`);
+don't run it on a shared/multi-user machine as-is.
 
-Set `OCR_DATA_ROOT` (env var) to a directory to confine `input_dir`/`output_dir`
-to it — `/run` and `/jobs/status_snapshot` then reject paths that resolve
-outside it. Docker Compose sets `OCR_DATA_ROOT=/data` and binds every port to
-`127.0.0.1`.
+Set `OCR_DATA_ROOT` (env var) to a directory to confine `input_dir`, `output_dir`,
+and `alphabet_file` to it — `/run` and `/jobs/status_snapshot` then reject paths
+that resolve outside it. Docker Compose sets `OCR_DATA_ROOT=/data` and binds
+every port to `127.0.0.1`.
 
 ## API
 
@@ -105,7 +102,7 @@ outside it. Docker Compose sets `OCR_DATA_ROOT=/data` and binds every port to
 - `POST /jobs/{job_id}/cancel` → `{"status": "cancelling"}`; 404 — unknown `job_id`, 409 — the job is no longer running. Cancellation is cooperative: the thread can't be killed directly, so the job stops at the nearest check between files/pages/lines, without losing what's already written; once stopped, `/status` will show `"status": "cancelled"`
 - `GET /jobs/status_snapshot?output_dir=...` → the same shape as `/status/{job_id}`, but keyed by `output_dir` instead of `job_id` — reads `output_dir/_job_status.json` (written on every processed file and on completion, see backend/jobs.py). Needed to find out how a job ended after a backend restart — `_jobs`/`job_id` in memory are already lost by then, but the on-disk snapshot survives a restart. 404 if there's no snapshot yet for that `output_dir`
 - `GET /result/{job_id}` → `{"output_dir": str, "good_count": int, "needs_review_count": int}`; 404 — unknown `job_id`; 409 if the job is still running / errored / cancelled (not `done`)
-- `GET /models/status` → `{"paddle": {...}, "surya": {...}, "paddle_detector": {...}, "surya_detector": {...}, "tesseract": {...}}`, each value — `{"status": "not_checked"|"checking"|"ready"|"error", "detail": str|null}`. `paddle`/`surya` — recognition models; `paddle_detector`/`surya_detector` — separate, independently downloaded line-detection models for those same engines; `tesseract` — shared (detection and recognition use the same system binary)
+- `GET /models/status` → `{"paddle": {...}, "surya": {...}, "paddle_detector": {...}, "surya_detector": {...}, "tesseract": {...}, "vlm_<id>": {...}}`, each value — `{"status": "not_checked"|"checking"|"ready"|"error", "detail": str|null}`. `paddle`/`surya` — recognition models; `paddle_detector`/`surya_detector` — separate, independently downloaded line-detection models for those same engines; `tesseract` — shared (detection and recognition use the same system binary); `vlm_<id>` — one key per VLM engine from `VLM_ENGINES` (see below)
 - `POST /models/prepare` — `{"model": "paddle"|"surya"|"paddle_detector"|"surya_detector"}` → `{"status": "started"}` (asynchronously instantiates the engine in a background thread, which triggers downloading/caching the models; Tesseract isn't accepted here — it's installed manually, see the "Installation" section)
 
 Job state (in-memory counters/status, `_jobs`/`job_id`) doesn't survive a
@@ -268,10 +265,10 @@ pulls no VLM ML weights.
 
 ### `/run` fields
 
-`{"mode": "vlm", "input_dir": str, "output_dir": str, "vlm_engines": [str, ...], "vlm_min_agree": int, "iou_threshold": float}`
+`{"mode": "vlm", "input_dir": str, "output_dir": str, "vlm_engines": [str, ...], "vlm_min_agree": int, "iou_threshold": float, "append_crop_size": bool, "normalize_labels": bool, "alphabet_file": str | null}`
 → `{"job_id": str, "warnings": [str]}`.
 
-- `vlm_engines` — non-empty subset of the table below; 400 otherwise.
+- `vlm_engines` — non-empty duplicate-free subset of the table below; **422** otherwise.
 - `vlm_min_agree` — how many engines must return an IoU-matching box with the
   same text for the line to count as `good` (analogue of `min_agree`, but over
   boxes — VLMs give no per-line confidence). Must be `1..len(vlm_engines)`.

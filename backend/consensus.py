@@ -47,12 +47,12 @@ def vote(
 
     if preferred_model and preferred_model in results:
         text, score = results[preferred_model]
-        if score >= threshold:
+        if text and score >= threshold:
             return "good", text, preferred_model, diverged
 
     best_engine = max(results, key=lambda eng: results[eng][1])
     best_text, best_score = results[best_engine]
-    if best_score >= threshold:
+    if best_text and best_score >= threshold:
         return "good", best_text, best_engine, diverged
 
     return "needs_review", best_text, best_engine, diverged

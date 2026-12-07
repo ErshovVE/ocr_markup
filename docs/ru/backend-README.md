@@ -28,9 +28,7 @@ PaddleOCR/SuryaOCR/TesseractOCR распознаватели). Не включё
 одинаковый** текст; иначе строка уходит в `needs_review.txt`, какой бы
 уверенной ни была отдельная модель (её текст — `preferred_model`, если он
 что-то распознал, иначе лучший по score — остаётся подсказкой).
-`score_threshold` решает только при `min_agree <= 1`: побеждает единственный
-уверенный движок (или `preferred_model`/лучший по score, см.
-`backend/consensus.py::vote`). `preferred_model` должен входить в `engines`.
+`score_threshold` решает попадание в `"good"` при `min_agree <= 1` (побеждает единственный уверенный движок или `preferred_model`/лучший по score), а также определяет `diverged` при `min_agree >= 2` (2+ движка независимо уверены с разными текстами, см. `backend/consensus.py::vote`). `preferred_model` должен входить в `engines`.
 
 Распознавание батчится по странице: найденные строки режутся один раз (bbox
 по всем вершинам полигона, зажатый в границы картинки), и каждый выбранный
@@ -49,7 +47,7 @@ PaddleOCR/SuryaOCR/TesseractOCR распознаватели). Не включё
 распознавания. В этом случае строка не попадает ни в `good.txt`, ни в
 `needs_review.txt`, кроп не сохраняется — она просто пропускается, а
 сообщение об этом уходит в `error_count`/`errors` (`GET /status/{job_id}`,
-см. ниже) и в консоль backend'а (см. `backend/pipeline.py::_process_boxes`).
+см. ниже) и в консоль backend'а (см. `backend/pipeline.py::_write_voted_line`).
 При других `detector_engine` эта проверка не выполняется.
 
 Распознавание по умолчанию (`lang="ru"`) использует кириллическую модель
@@ -86,21 +84,26 @@ Python-обёртка):
 uvicorn backend.main:app --host 127.0.0.1 --port 8756
 ```
 
-Сервис слушает только `127.0.0.1` — без аутентификации и без ограничения на
-принимаемые `input_dir`/`output_dir` (любой путь, доступный процессу, будет
-прочитан/перезаписан). Это осознанный компромисс для локального
-однопользовательского спайка (см. PRD, раздел "Won't Building"); не
-запускать на общей/многопользовательской машине как есть.
+Сервис слушает только `127.0.0.1` — без аутентификации и, по умолчанию, без
+ограничения на принимаемые `input_dir`/`output_dir` (любой путь, доступный
+процессу, будет прочитан/перезаписан). Это осознанный компромисс для локального
+однопользовательского спайка (см. `docs/adr/0002-backend-no-auth-local-spike.md`);
+не запускать на общей/многопользовательской машине как есть.
+
+Задайте переменную окружения `OCR_DATA_ROOT`, чтобы ограничить `input_dir`,
+`output_dir` и `alphabet_file` этим каталогом — `/run` и `/jobs/status_snapshot`
+отклоняют пути, резолвящиеся за его пределы. Docker Compose задаёт
+`OCR_DATA_ROOT=/data` и биндит все порты на `127.0.0.1`.
 
 ## API
 
-- `POST /run` — `{"input_dir": str, "output_dir": str, "score_threshold": float, "preferred_model": str | null, "lang": "ru" | "latin", "latin_model_size": "tiny" | "small" | "medium", "extract_pdf_text_layer": bool, "pdf_ocr_fallback": bool, "detector_engine": "paddle" | "surya" | "tesseract", "engines": ["paddle" | "surya" | "tesseract", ...], "min_agree": int, "append_crop_size": bool, "normalize_labels": bool, "alphabet_file": str | null, "degrade_page_share": float (0..1), "degrade_seed": int, "degrade_min_contrast": float, "degrade_effects": {...} | null}` → `{"job_id": str, "warnings": [str]}` (все три по умолчанию выключены, оба режима: `append_crop_size` — дописывать в каждую строку `good.txt`/`needs_review.txt` ширину и высоту кропа в пикселях — `crop\ttext\tw\th`; `normalize_labels` — в метке типографские варианты заменяются на символы словаря: среднее тире → длинное, `“ ” „ ‟` → `"`, `‘ ’ ‚ ‛` → `'`, картинка не меняется (`backend/labels.py`, общий с балансировщиком doc-generator); `alphabet_file` — словарь модели, по символу на строку: строка `good` с символами вне него уходит в `needs_review.txt`; 400, если файла нет, он не читается или лежит вне `OCR_DATA_ROOT`); 400, если `engines` пуст/содержит неизвестный движок или `min_agree` вне `[1, len(engines)]`; 409, если уже выполняется другое задание (одновременно поддерживается только одно, см. backend/jobs.py). `warnings` — движки из `engines` (и детектор), чья модель ещё не готова (`not_checked`/`checking`/`error` в `/models/status`) — задание всё равно стартует, предупреждение просто объясняет, почему первые строки могут "зависнуть" на скачивании весов
+- `POST /run` — `{"input_dir": str, "output_dir": str, "score_threshold": float (0..1), "preferred_model": str | null, "lang": "ru" | "latin", "latin_model_size": "tiny" | "small" | "medium", "extract_pdf_text_layer": bool, "pdf_ocr_fallback": bool, "detector_engine": "paddle" | "surya" | "tesseract", "engines": ["paddle" | "surya" | "tesseract", ...], "min_agree": int, "append_crop_size": bool, "normalize_labels": bool, "alphabet_file": str | null, "degrade_page_share": float (0..1), "degrade_seed": int, "degrade_min_contrast": float, "degrade_effects": {...} | null}` → `{"job_id": str, "warnings": [str]}` (все три по умолчанию выключены, оба режима: `append_crop_size` — дописывать в каждую строку `good.txt`/`needs_review.txt` ширину и высоту кропа в пикселях — `crop\ttext\tw\th`; `normalize_labels` — в метке типографские варианты заменяются на символы словаря: среднее тире → длинное, `“ ” „ ‟` → `"`, `‘ ’ ‚ ‛` → `'`, картинка не меняется (`backend/labels.py`, общий с балансировщиком doc-generator); `alphabet_file` — словарь модели, по символу на строку: строка `good` с символами вне него уходит в `needs_review.txt`; 400, если файла нет, он не читается или лежит вне `OCR_DATA_ROOT`); **422**, если поле вне диапазона или не прошли кросс-проверки (`engines` пуст/содержит дубли или неизвестный движок, `min_agree` вне `[1, len(engines)]`, `preferred_model` не в `engines`, `iou_threshold` вне `(0, 1]`, невалидные `degrade_*` и т.п.); 400, если `input_dir` не существует, `output_dir` недоступна для записи или путь вне `OCR_DATA_ROOT`; 409, если уже выполняется другое задание (одновременно поддерживается только одно, см. backend/jobs.py). `warnings` — движки из `engines` (и детектор), чья модель ещё не готова (`not_checked`/`checking`/`error` в `/models/status`); задание всё равно стартует. Готовность проверяется **до** запуска задания, поэтому медленная проверка задерживает HTTP-ответ, а не отрывается от него.
 - `GET /jobs/active` → `{"job_id": str | null}` — id текущего выполняющегося задания (или null); нужен фронтенду, чтобы восстановить трекер прогресса после перезагрузки страницы
 - `GET /status/{job_id}` → `{"status": "running" | "done" | "error" | "cancelled", "error": str | null, "docs_found": int, "docs_processed": int, "good_count": int, "review_count": int, "diverged_count": int, "error_count": int, "errors": [str]}` — трекер прогресса обновляется построчно по ходу выполнения задания (см. backend/jobs.py), а не только по завершении файла целиком (распознавание одной строки Surya может занимать до ~20с); `diverged_count` — строки, где 2+ движка независимо уверены (score >= threshold), но разошлись в тексте (см. backend/consensus.py); `error_count`/`errors` — файлы/строки, упавшие с исключением или таймаутом движка (см. `ENGINE_CALL_TIMEOUT_SECONDS` ниже) — `error_count` растёт без ограничения, `errors` хранит только последние `MAX_STORED_ERRORS` (по умолчанию 50) сообщений
 - `POST /jobs/{job_id}/cancel` → `{"status": "cancelling"}`; 404 — неизвестный `job_id`, 409 — задание уже не выполняется. Отмена кооперативная: поток нельзя убить напрямую, поэтому задание останавливается на ближайшей проверке между файлами/страницами/строками, не теряя уже записанное; после остановки `/status` покажет `"status": "cancelled"`
 - `GET /jobs/status_snapshot?output_dir=...` → тот же формат, что и `/status/{job_id}`, но по `output_dir`, а не по `job_id` — читает `output_dir/_job_status.json` (пишется на каждый обработанный файл и по завершении, см. backend/jobs.py). Нужен, чтобы понять, чем закончилось задание, после перезапуска backend'а — `_jobs`/`job_id` в памяти к этому моменту уже потеряны, а сам снэпшот на диске переживает рестарт. 404, если снэпшота для этой `output_dir` ещё нет
-- `GET /result/{job_id}` → `{"output_dir": str, "good_count": int, "needs_review_count": int}`
-- `GET /models/status` → `{"paddle": {...}, "surya": {...}, "paddle_detector": {...}, "surya_detector": {...}, "tesseract": {...}}`, каждое значение — `{"status": "not_checked"|"checking"|"ready"|"error", "detail": str|null}`. `paddle`/`surya` — модели распознавания; `paddle_detector`/`surya_detector` — отдельные, независимо скачиваемые модели детекции строк для тех же движков; `tesseract` — общий (детекция и распознавание используют один и тот же системный бинарник)
+- `GET /result/{job_id}` → `{"output_dir": str, "good_count": int, "needs_review_count": int}`; 404 — неизвестный `job_id`; 409, если задание ещё выполняется / завершилось ошибкой / отменено (не `done`)
+- `GET /models/status` → `{"paddle": {...}, "surya": {...}, "paddle_detector": {...}, "surya_detector": {...}, "tesseract": {...}, "vlm_<id>": {...}}`, каждое значение — `{"status": "not_checked"|"checking"|"ready"|"error", "detail": str|null}`. `paddle`/`surya` — модели распознавания; `paddle_detector`/`surya_detector` — отдельные, независимо скачиваемые модели детекции строк для тех же движков; `tesseract` — общий (детекция и распознавание используют один и тот же системный бинарник); `vlm_<id>` — по ключу на каждый движок из `VLM_ENGINES` (см. ниже)
 - `POST /models/prepare` — `{"model": "paddle"|"surya"|"paddle_detector"|"surya_detector"}` → `{"status": "started"}` (асинхронно инстанцирует движок в фоновом потоке, что триггерит скачивание/кэширование моделей; Tesseract сюда не передаётся — ставится вручную, см. раздел «Установка»)
 
 Состояние задач (счётчики/статус в памяти, `_jobs`/`job_id`) не переживает
@@ -116,6 +119,10 @@ uvicorn backend.main:app --host 127.0.0.1 --port 8756
 возвращают пустой результат, см. `backend/recognizers.py`), для этой строки
 он считается пустым, а не блокирует весь job. Таймаут не убивает поток
 движка — он просто перестаёт ждать; сам вызов может доработать в фоне.
+Пер-движковый лок не даёт брошенному вызову гоняться со следующим внутри
+общего (непотокобезопасного) предиктора, а движок, зависший 3 раза подряд,
+снимается до конца задания (в `errors[]` пишется сообщение; чтобы вернуть его,
+перезапустите backend).
 
 ## Именование кропов (`crops/`)
 
@@ -255,10 +262,10 @@ llama.cpp (см. ниже) — backend добавляет единственну
 
 ### Поля `/run`
 
-`{"mode": "vlm", "input_dir": str, "output_dir": str, "vlm_engines": [str, ...], "vlm_min_agree": int, "iou_threshold": float}`
+`{"mode": "vlm", "input_dir": str, "output_dir": str, "vlm_engines": [str, ...], "vlm_min_agree": int, "iou_threshold": float, "append_crop_size": bool, "normalize_labels": bool, "alphabet_file": str | null}`
 → `{"job_id": str, "warnings": [str]}`.
 
-- `vlm_engines` — непустое подмножество движков из таблицы ниже; иначе 400.
+- `vlm_engines` — непустое подмножество движков из таблицы ниже без дубликатов; иначе **422**.
 - `vlm_min_agree` — сколько движков должны отдать совпадающий по IoU бокс с
   одинаковым текстом, чтобы строка считалась `good` (аналог `min_agree`, но
   по боксам — VLM per-line confidence не дают). Должно быть

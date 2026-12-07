@@ -49,12 +49,12 @@ profiles.
 
 ## Data formats
 
-### Annotation file (`rec.txt` / uploaded .txt)
+### Annotation file (`rec.txt` / `review.txt` / uploaded .txt)
 Tab-separated format, one line per image:
 ```
 relative_path\tannotation_text
 ```
-Optionally with the crop size in pixels appended — `relative_path\tannotation_text\twidth\theight` (auto-labeling output with `append_crop_size=true` in `/run`, see `backend/pipeline.py::_dataset_line`). On load the trailing `\t<int>\t<int>` is split off the text into `ImageRecord.crop_size` and written back on save — only for lines that had it; rotating an image by 90° swaps width and height. `handwritten.txt` keeps it the same way.
+Optionally with the crop size in pixels appended — `relative_path\tannotation_text\twidth\theight` (auto-labeling output with `append_crop_size=true` in `/run`, see `backend/dataset_io.py::dataset_line`). On load the trailing `\t<int>\t<int>` is split off the text into `ImageRecord.crop_size` and written back on save — only for lines that had it; rotating an image by 90° swaps width and height. `handwritten.txt` keeps it the same way. When handing off from auto-labeling into manual mode (`generation_view.py::_build_manager_from_output`), edits are stored in `output_dir/review.txt` (loaded first if present, with only missing crops supplemented from `good.txt`/`needs_review.txt`).
 Source: `AnnotationManager.load_from_file` (`frontend/src/annotations.py`), `AnnotationManager.save_changes` (`frontend/src/annotations.py`).
 
 ### `status_cache.txt`
@@ -81,5 +81,5 @@ Source: `BackupManager` (`frontend/src/backup.py`).
 ### Hotkeys coupled to button text (`frontend/src/hotkeys.py` ↔ `frontend/src/ui/editor_view.py`)
 The JS handler in `register_hotkeys` (`frontend/src/hotkeys.py`) finds navigation buttons purely by a literal match of the `←`/`→` characters in `btn.textContent` — it does not use `id`/`key`. Navigation buttons are created in `render_image_editor` (`frontend/src/ui/editor_view.py`, the `st.button("←", ...)` and `st.button("→", ...)` lines). If that button text changes even cosmetically (a space, an emoji), the hotkeys silently stop working — with no errors. This is exactly why these two glyphs stay hardcoded rather than going through `frontend/src/i18n.py`: they're language-independent by design, on purpose.
 
-### VLM pipeline reuses `backend/pipeline.py` privates (`backend/pipeline_vlm.py`)
-`pipeline_vlm.py` imports `_resume_img_count`, `_crop_paths`, `_save_crop` and `MIN_CROP_PIX` directly from `backend/pipeline.py` so both auto-labeling paths write identical `good.txt` lines and share one resumable crop-numbering scheme across `crops/`. If any of those move or change signature in `pipeline.py`, the VLM path breaks — keep the crop-path/write contract identical between the two modules, or extract the shared helpers into a common module used by both.
+### Shared dataset I/O (`backend/dataset_io.py`)
+Both `backend/pipeline.py` and `backend/pipeline_vlm.py` share `DatasetWriter`, `crop_by_polygon`, `is_big_enough`, `list_input_files`, `load_rgb_image`, and crop numbering (`resume_img_count`/`crop_paths`/`save_crop`) through `backend/dataset_io.py`, so both auto-labeling paths write identical `good.txt`/`needs_review.txt`/`debug.jsonl` lines and share one resumable crop-numbering scheme across `crops/`.

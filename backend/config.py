@@ -1,4 +1,8 @@
-# Сравниваются без учёта регистра (см. backend/pipeline.py::list_input_files) —
+import os
+import shutil
+from typing import Optional
+
+# Сравниваются без учёта регистра (см. backend/dataset_io.py::list_input_files) —
 # камеры/сканеры часто пишут .JPG/.TIF.
 IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp")
 PDF_EXTENSIONS = (".pdf",)
@@ -8,8 +12,13 @@ DEFAULT_SCORE_THRESHOLD = 0.95
 RECOGNITION_ENGINES = ("paddle", "surya", "tesseract")
 DEFAULT_ENGINES = RECOGNITION_ENGINES
 DEFAULT_MIN_AGREE = 2
-DEFAULT_HOST = "127.0.0.1"
-DEFAULT_PORT = 8756
+
+
+def resolve_tesseract() -> Optional[str]:
+    """Путь к бинарнику tesseract: приоритет у явного TESSERACT_CMD, иначе
+    резолвим через PATH. Явный путь убирает риск PATH/CWD-hijack (на Windows
+    shutil.which исторически смотрел в текущий каталог)."""
+    return os.environ.get("TESSERACT_CMD") or shutil.which("tesseract")
 # Верхняя граница ожидания одного вызова recognize_* (Surya может занимать
 # до ~20с на строку, см. backend/README.md) — если движок завис (а не просто
 # медленный), строка получает пустой результат вместо блокировки всего job'а.

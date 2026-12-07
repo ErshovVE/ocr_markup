@@ -21,14 +21,15 @@ rules in `docs/architecture.md`). This is the token-lean index.
 `<stem>_pNNN.webp` (lossless, whole pages) + `pages.jsonl` `{file, page, image, degraded}`.
 
 ## Frontend-owned files (labeling working dir)
-- `rec.txt` / uploaded `.txt` — `relative_path\tannotation[\tw\th]` (crop size kept and swapped on 90° rotation)
+- `rec.txt` / `review.txt` / uploaded `.txt` — `relative_path\tannotation[\tw\th]` (crop size kept and swapped on 90° rotation)
 - `status_cache.txt` — marked filenames · `handwritten.txt` — append-only, dedup by line
 - `.backups/metadata.json` — `{"backups": [...]}`, rotated to 5 (`BackupManager`)
 - `ImageRecord`: relative_path, absolute_path, annotation, is_marked, diverged (from debug.jsonl), crop_size
 
 ## Cross-service link
-`generation_view._build_manager_from_output(output_dir)` reads good.txt + needs_review.txt (+ debug.jsonl) into an
-`AnnotationManager` — the only place both services' formats must agree.
+`generation_view._build_manager_from_output(output_dir)` loads `review.txt` first (if present — manual edits), then
+supplements missing crops from `good.txt` + `needs_review.txt` (+ `debug.jsonl`) into an `AnnotationManager` that saves
+edits back to `output_dir/review.txt` — the only place both services' formats must agree.
 
 ## In-memory only
 `jobs._jobs` (job registry, lost on restart except `_job_status.json`), `models_status` state (re-derived from model

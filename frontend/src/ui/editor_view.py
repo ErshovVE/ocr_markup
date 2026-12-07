@@ -1,9 +1,19 @@
+from typing import List
+
 import streamlit as st
 
 from src.annotations import AnnotationManager, save_as_handwritten
 from src.hotkeys import register_hotkeys
 from src.i18n import t
 from src.image_ops import load_and_resize_image, rotate_image
+from src.models import ImageRecord
+
+
+def _sync_page_to_idx() -> None:
+    """Держит current_page синхронным с current_idx при навигации из редактора."""
+    page_size = st.session_state.get("page_size", 50)
+    if page_size > 0:
+        st.session_state.current_page = st.session_state.current_idx // page_size
 
 
 def _render_delete_confirm(manager: AnnotationManager, current_name: str) -> bool:
@@ -22,8 +32,12 @@ def _render_delete_confirm(manager: AnnotationManager, current_name: str) -> boo
             use_container_width=True,
         ):
             if manager.delete_record(current_name, create_backup=True):
-                manager.save_changes(create_backup=False)
-                st.success(t("deleted_success"))
+                success, msg = manager.save_changes(create_backup=False)
+                if success:
+                    st.session_state.unsaved_changes = 0
+                    st.toast(t("deleted_success"))
+                else:
+                    st.error(msg)
                 st.session_state.confirm_delete = None
                 st.rerun()
     with col_confirm2:
@@ -37,8 +51,10 @@ def _render_delete_confirm(manager: AnnotationManager, current_name: str) -> boo
     return True
 
 
-def _render_edit_form(manager: AnnotationManager, current_name: str, record, img_names):
-    """Отрисовывает форму редактирования текста аннотации"""
+def _render_edit_form(
+    manager: AnnotationManager, current_name: str, record: ImageRecord, img_names: List[str]
+) -> None:
+    """Отрисовывает форму редактирования текста аннотации."""
     with st.form(key=f"form_{current_name}"):
         text_value = st.text_area(
             t("text_label"), value=record.annotation, key=f"input_{current_name}", height=80
@@ -57,22 +73,19 @@ def _render_edit_form(manager: AnnotationManager, current_name: str, record, img
             manager.update_annotation(current_name, clean_text)
             st.session_state.unsaved_changes += 1
 
-            # Автосохранение каждые 10 изменений
             if st.session_state.unsaved_changes >= 10:
                 success, msg = manager.save_changes()
                 if success:
                     st.session_state.unsaved_changes = 0
-                    st.success(t("autosave_msg"))
+                    st.toast(t("autosave_msg"))
                 else:
-                    # Раньше провал автосейва был молчаливым — метки не
-                    # сохранялись, а пользователь этого не видел.
                     st.error(msg)
             else:
-                st.success(t("in_memory_msg", count=st.session_state.unsaved_changes))
+                st.toast(t("in_memory_msg", count=st.session_state.unsaved_changes))
 
-            # Переход к следующему
             if st.session_state.current_idx < len(img_names) - 1:
                 st.session_state.current_idx += 1
+                _sync_page_to_idx()
             st.rerun()
 
         if handwritten:
@@ -81,8 +94,22 @@ def _render_edit_form(manager: AnnotationManager, current_name: str, record, img
                 st.success(t("saved_msg"))
 
 
-def _render_action_buttons(manager: AnnotationManager, record, current_name: str, img_names):
-    """Отрисовывает кнопки действий: удаление, поворот, навигация"""
+def _handle_rotate(
+    manager: AnnotationManager, record: ImageRecord, current_name: str, direction: str
+) -> None:
+    if rotate_image(record.absolute_path, direction):
+        if manager.swap_crop_size(current_name):
+            st.session_state.unsaved_changes += 1
+        st.rerun()
+
+
+def _render_action_buttons(
+    manager: AnnotationManager, record: ImageRecord, current_name: str, img_names: List[str]
+) -> None:
+    """Отрисовывает кнопки действий: удаление, поворот, навигация.
+
+    Кнопки «←» и «→» намеренно не проходят через i18n — см. src/hotkeys.py.
+    """
     col1, col2, col3, col4, col5 = st.columns(5)
 
     with col1:
@@ -102,9 +129,7 @@ def _render_action_buttons(manager: AnnotationManager, record, current_name: str
             key=f"rotate_left_{current_name}",
             help=t("rotate_left_help"),
         ):
-            if rotate_image(record.absolute_path, "left"):
-                manager.swap_crop_size(current_name)
-                st.rerun()
+            _handle_rotate(manager, record, current_name, "left")
 
     with col3:
         if st.button(
@@ -113,37 +138,35 @@ def _render_action_buttons(manager: AnnotationManager, record, current_name: str
             key=f"rotate_right_{current_name}",
             help=t("rotate_right_help"),
         ):
-            if rotate_image(record.absolute_path, "right"):
-                manager.swap_crop_size(current_name)
-                st.rerun()
+            _handle_rotate(manager, record, current_name, "right")
 
     with col4:
-        prev_disabled = st.session_state.current_idx == 0
         if st.button(
             "←",
             use_container_width=True,
-            disabled=prev_disabled,
+            disabled=st.session_state.current_idx == 0,
             key=f"prev_{current_name}",
             help=t("prev_help"),
         ):
             st.session_state.current_idx -= 1
+            _sync_page_to_idx()
             st.rerun()
 
     with col5:
-        next_disabled = st.session_state.current_idx >= len(img_names) - 1
         if st.button(
             "→",
             use_container_width=True,
-            disabled=next_disabled,
+            disabled=st.session_state.current_idx >= len(img_names) - 1,
             key=f"next_{current_name}",
             help=t("next_help"),
         ):
             st.session_state.current_idx += 1
+            _sync_page_to_idx()
             st.rerun()
 
 
-def _render_unsaved_banner(manager: AnnotationManager, current_name: str):
-    """Отрисовывает индикатор несохраненных изменений с кнопкой сохранения"""
+def _render_unsaved_banner(manager: AnnotationManager, current_name: str) -> None:
+    """Отрисовывает индикатор несохраненных изменений с кнопкой сохранения."""
     if st.session_state.unsaved_changes <= 0:
         return
 
@@ -160,15 +183,14 @@ def _render_unsaved_banner(manager: AnnotationManager, current_name: str):
             success, msg = manager.save_changes()
             if success:
                 st.session_state.unsaved_changes = 0
-                st.success("✓")
+                st.toast(t("changes_saved"))
                 st.rerun()
+            else:
+                st.error(msg)
 
 
-def _render_engine_details(manager: AnnotationManager, record):
-    """Показывает, что видел каждый движок авторазметки — данные из
-    debug.jsonl (см. AnnotationManager._load_debug_file). Для чисто ручной
-    разметки (без прогона через backend) debug_by_path пуст, и функция
-    просто ничего не рисует."""
+def _render_engine_details(manager: AnnotationManager, record: ImageRecord) -> None:
+    """Показывает, что видел каждый движок авторазметки (из debug.jsonl)."""
     debug_record = manager.debug_by_path.get(record.relative_path)
     if not debug_record:
         return
@@ -186,11 +208,8 @@ def _render_engine_details(manager: AnnotationManager, record):
             st.caption(f"{marker}**{engine_name}** ({score:.2f}): {text or t('empty_placeholder')}")
 
 
-def render_image_editor(manager: AnnotationManager, img_names: list):
-    """Отрисовывает редактор изображения.
-
-    img_names — тот же отфильтрованный список, что показывает list_view;
-    current_idx индексирует именно его (см. list_view)."""
+def render_image_editor(manager: AnnotationManager, img_names: List[str]) -> None:
+    """Отрисовывает редактор изображения."""
     if not img_names:
         st.warning(t("no_images_editor"))
         return
@@ -208,29 +227,18 @@ def render_image_editor(manager: AnnotationManager, img_names: list):
         title += " ⚠️"
     st.subheader(title)
 
-    # Отображение изображения
     image = load_and_resize_image(record.absolute_path, max_height=80, max_width=1200)
     if image:
         st.image(image)
 
-    # Детали авторазметки (что видел каждый движок), если есть debug.jsonl
     _render_engine_details(manager, record)
 
-    # Модальное окно подтверждения удаления
     if _render_delete_confirm(manager, current_name):
         return
 
-    # Форма редактирования
     _render_edit_form(manager, current_name, record, img_names)
-
-    # Компактные действия
     _render_action_buttons(manager, record, current_name, img_names)
-
-    # Компактный индикатор несохраненных изменений
     _render_unsaved_banner(manager, current_name)
 
-    # Компактная подсказка
     st.caption(t("nav_hint"))
-
-    # Встраиваем обработчик горячих клавиш
     register_hotkeys()

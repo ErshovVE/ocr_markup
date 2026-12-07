@@ -19,12 +19,11 @@ pytest
 pytest --cov=src --cov=backend --cov-report=term-missing
 ```
 
-Тесты покрывают `src/` (модели, бэкапы, аннотации), `backend/consensus.py`,
-`backend/pdf_extract.py`, `backend/models_status.py`, а также
-`backend/pipeline.py` (только чистая логика без ML-вызовов — таймаут на
-вызовы движков, схема именования/резюмирования кропов) и `backend/jobs.py`
-(`pipeline.run` подменяется моком — реальные ML-вызовы не выполняются).
-`backend/detector.py` и `backend/recognizers.py` не тестируются — они лениво
+Тесты покрывают:
+- `frontend/tests/`: `src/` (`models`, `backup`, `annotations`, `image_ops`, handoff/`review.txt` в `generation_view`) и скрейперы датасета (`scripts/scrape/commons.py`, `scripts/scrape/stroyinf.py`);
+- `backend/tests/`: `main.py` (валидация API, `OCR_DATA_ROOT`, `alphabet_file`), `consensus.py`, `labels.py`, `text_layer_quality.py`, `pdf_extract.py`, `models_status.py`, `jobs.py` (с моком `pipeline.run`), `pipeline.py` и `dataset_io.py` (таймаут движков, отброс многострочных боксов Surya, маршрутизация PDF, нумерация/резюмирование кропов), `degrade.py`, а также весь VLM-стек (`vlm_adapters.py`, `vlm_client.py`, `vlm_consensus.py`, `vlm_geometry.py`, `pipeline_vlm.py`, пресеты `scripts/vlm/models.ini`).
+
+`backend/detector.py`, `backend/recognizers.py` и `backend/vlm_layout.py` не тестируются — они лениво
 импортируют тяжёлые ML-зависимости (PaddleOCR, SuryaOCR, pytesseract) только
 внутри методов и требуют реальных моделей/системного Tesseract, что не подходит
 для юнит-тестов (см. `backend/README.md`). `backend/pdf_extract.py`

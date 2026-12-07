@@ -31,17 +31,11 @@ assert set(DETECTOR_ENGINES) == {"paddle", "surya", "tesseract"}
 # backend/README.md), дублировать предупреждение незачем.
 _DETECTOR_STATUS_KEYS = {"paddle": "paddle_detector", "surya": "surya_detector"}
 
-# Опциональный allow-list каталогов. Если OCR_DATA_ROOT задан, input_dir/
-# output_dir обязаны резолвиться внутри него (в Docker это /data). Не задан —
-# поведение спайка без ограничений (ADR-0002). Это code-level страховка на
-# случай, если порт всё же окажется доступен извне.
-_DATA_ROOT = os.environ.get("OCR_DATA_ROOT")
-
-
 def _reject_outside_data_root(path: str, label: str) -> None:
-    if not _DATA_ROOT:
+    data_root = os.environ.get("OCR_DATA_ROOT")
+    if not data_root:
         return
-    root = os.path.realpath(_DATA_ROOT)
+    root = os.path.realpath(data_root)
     resolved = os.path.realpath(path)
     try:
         inside = os.path.commonpath([root, resolved]) == root
@@ -164,6 +158,26 @@ class RunRequest(BaseModel):
             options.effects = self.degrade_effects
         return options
 
+    @staticmethod
+    def _validate_engine_selection(
+        selected: List[str],
+        allowed: tuple,
+        min_agree: int,
+        field_name: str,
+        agree_name: str,
+    ) -> None:
+        bad = [e for e in selected if e not in allowed]
+        if not selected or bad:
+            raise ValueError(
+                f"{field_name} должен быть непустым подмножеством {allowed}: {selected}"
+            )
+        if len(set(selected)) != len(selected):
+            raise ValueError(f"{field_name} не должен содержать дубликатов: {selected}")
+        if not (1 <= min_agree <= len(selected)):
+            raise ValueError(
+                f"{agree_name} должен быть от 1 до len({field_name})={len(selected)}: {min_agree}"
+            )
+
     @model_validator(mode="after")
     def _check_cross_fields(self) -> "RunRequest":
         if not self.pdf_ocr_fallback and not self.extract_pdf_text_layer:
@@ -180,29 +194,13 @@ class RunRequest(BaseModel):
             if errors:
                 raise ValueError("degrade_effects: " + "; ".join(errors))
         if self.mode == "vlm":
-            bad = [e for e in self.vlm_engines if e not in VLM_ENGINES]
-            if not self.vlm_engines or bad:
-                raise ValueError(
-                    f"vlm_engines должен быть непустым подмножеством {VLM_ENGINES}: "
-                    f"{self.vlm_engines}"
-                )
-            if not (1 <= self.vlm_min_agree <= len(self.vlm_engines)):
-                raise ValueError(
-                    f"vlm_min_agree должен быть от 1 до len(vlm_engines)="
-                    f"{len(self.vlm_engines)}: {self.vlm_min_agree}"
-                )
+            self._validate_engine_selection(
+                self.vlm_engines, VLM_ENGINES, self.vlm_min_agree, "vlm_engines", "vlm_min_agree"
+            )
         else:
-            bad = [e for e in self.engines if e not in RECOGNITION_ENGINES]
-            if not self.engines or bad:
-                raise ValueError(
-                    f"engines должен быть непустым подмножеством {RECOGNITION_ENGINES}: "
-                    f"{self.engines}"
-                )
-            if not (1 <= self.min_agree <= len(self.engines)):
-                raise ValueError(
-                    f"min_agree должен быть от 1 до len(engines)={len(self.engines)}: "
-                    f"{self.min_agree}"
-                )
+            self._validate_engine_selection(
+                self.engines, RECOGNITION_ENGINES, self.min_agree, "engines", "min_agree"
+            )
             if self.preferred_model is not None and self.preferred_model not in self.engines:
                 raise ValueError(
                     f"preferred_model должен быть одним из engines {self.engines}: "
@@ -246,7 +244,7 @@ class ModelStatusEntry(BaseModel):
 
 
 @app.post("/run", response_model=RunResponse, responses={400: {}, 409: {}})
-def run(req: RunRequest):
+def run(req: RunRequest) -> Dict[str, Any]:
     _reject_outside_data_root(req.input_dir, "input_dir")
     _reject_outside_data_root(req.output_dir, "output_dir")
     if not os.path.isdir(req.input_dir):
@@ -297,7 +295,7 @@ def run(req: RunRequest):
 
 
 @app.get("/jobs/active", response_model=ActiveJobResponse)
-def active_job():
+def active_job() -> Dict[str, Optional[str]]:
     """Возвращает job_id текущего выполняющегося задания (или null), чтобы
     фронтенд мог восстановить трекер прогресса после перезагрузки страницы —
     Streamlit создаёт новую сессию на F5 и теряет session_state."""
@@ -305,7 +303,7 @@ def active_job():
 
 
 @app.get("/status/{job_id}", response_model=JobStatusResponse, responses={404: {}})
-def status(job_id: str):
+def status(job_id: str) -> Dict[str, Any]:
     job = get_job(job_id)
     if job is None:
         raise HTTPException(404, "Job not found")
@@ -313,7 +311,7 @@ def status(job_id: str):
 
 
 @app.post("/jobs/{job_id}/cancel", response_model=CancelResponse, responses={404: {}, 409: {}})
-def cancel_job_endpoint(job_id: str):
+def cancel_job_endpoint(job_id: str) -> Dict[str, str]:
     """Просит задание остановиться на ближайшей проверке — см. cancel_job()
     в backend/jobs.py. Не мгновенно: status станет "cancelled" в /status,
     когда pipeline.run() дойдёт до следующей проверки should_cancel()."""
@@ -327,7 +325,7 @@ def cancel_job_endpoint(job_id: str):
 
 
 @app.get("/jobs/status_snapshot", response_model=JobStatusResponse, responses={400: {}, 404: {}})
-def job_status_snapshot(output_dir: str):
+def job_status_snapshot(output_dir: str) -> Dict[str, Any]:
     """Статус последнего задания для output_dir, переживший рестарт
     backend'а (в отличие от /status/{job_id} — job_id теряется вместе с
     памятью процесса, см. докстринг backend/jobs.py)."""
@@ -339,7 +337,7 @@ def job_status_snapshot(output_dir: str):
 
 
 @app.get("/result/{job_id}", responses={404: {}, 409: {}})
-def result(job_id: str):
+def result(job_id: str) -> Optional[Dict[str, Any]]:
     job = get_job(job_id)
     if job is None:
         raise HTTPException(404, "Job not found")
@@ -348,8 +346,8 @@ def result(job_id: str):
     return job.result
 
 
-@app.get("/models/status")
-def models_status_endpoint():
+@app.get("/models/status", response_model=Dict[str, ModelStatusEntry])
+def models_status_endpoint() -> Dict[str, Dict[str, Optional[str]]]:
     return {
         name: {"status": state.status, "detail": state.detail}
         for name, state in models_status.get_status().items()
@@ -357,7 +355,7 @@ def models_status_endpoint():
 
 
 @app.post("/models/prepare", responses={400: {}})
-def models_prepare(req: PrepareRequest):
+def models_prepare(req: PrepareRequest) -> Dict[str, str]:
     try:
         models_status.prepare(req.model)
     except ValueError as e:

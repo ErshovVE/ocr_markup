@@ -30,7 +30,21 @@ def test_check_tesseract_missing_binary():
 def test_check_tesseract_missing_rus_lang():
     with (
         patch("shutil.which", return_value="/usr/bin/tesseract"),
-        patch("subprocess.run", return_value=MagicMock(stdout="eng\n")),
+        patch(
+            "subprocess.run",
+            return_value=MagicMock(
+                returncode=0, stdout='List of available languages in "C:\\Users\\ruslan":\neng\n'
+            ),
+        ),
+    ):
+        state = models_status.check_tesseract()
+    assert state.status == "error"
+
+
+def test_check_tesseract_nonzero_exit():
+    with (
+        patch("shutil.which", return_value="/usr/bin/tesseract"),
+        patch("subprocess.run", return_value=MagicMock(returncode=1, stdout="rus\n")),
     ):
         state = models_status.check_tesseract()
     assert state.status == "error"
@@ -39,7 +53,7 @@ def test_check_tesseract_missing_rus_lang():
 def test_check_tesseract_ready():
     with (
         patch("shutil.which", return_value="/usr/bin/tesseract"),
-        patch("subprocess.run", return_value=MagicMock(stdout="eng\nrus\n")),
+        patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="eng\nrus\n")),
     ):
         state = models_status.check_tesseract()
     assert state.status == "ready"

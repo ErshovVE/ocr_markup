@@ -23,7 +23,7 @@ import json
 import logging
 import os
 import threading
-from typing import Optional, Tuple
+from typing import Optional, Tuple, Union
 
 import httpx
 import numpy as np
@@ -86,7 +86,10 @@ def endpoint() -> str:
     return (os.environ.get(VLM_ENDPOINT_ENV, "") or VLM_DEFAULT_ENDPOINT).rstrip("/")
 
 
-def downscale_page(image) -> np.ndarray:
+ImageLike = Union[np.ndarray, Image.Image]
+
+
+def downscale_page(image: ImageLike) -> np.ndarray:
     """np.ndarray | PIL.Image → np.ndarray (RGB) с длинной стороной <=
     VLM_MAX_IMAGE_SIDE.
 
@@ -96,17 +99,20 @@ def downscale_page(image) -> np.ndarray:
     возвращала пиксели в уменьшенном пространстве, а кроп резался из
     полноразмерного массива — боксы съезжали на любой странице > 2048px.
     """
+    if isinstance(image, np.ndarray) and image.ndim == 3 and image.shape[2] == 3:
+        if max(image.shape[0], image.shape[1]) <= VLM_MAX_IMAGE_SIDE:
+            return image
     pil = Image.fromarray(image) if isinstance(image, np.ndarray) else image
     pil = pil.convert("RGB")
     longest = max(pil.size)
     if longest > VLM_MAX_IMAGE_SIDE:
         scale = VLM_MAX_IMAGE_SIDE / longest
         new_size = (max(1, round(pil.size[0] * scale)), max(1, round(pil.size[1] * scale)))
-        pil = pil.resize(new_size)
+        pil = pil.resize(new_size, Image.Resampling.LANCZOS)
     return np.array(pil)
 
 
-def _encode_image(image) -> str:
+def _encode_image(image: ImageLike) -> str:
     """np.ndarray | PIL.Image → data:image/webp;base64,...
 
     Страница обычно уже приведена к <= VLM_MAX_IMAGE_SIDE в pipeline_vlm
@@ -162,7 +168,7 @@ def _error_reason(error: Exception) -> str:
     return type(error).__name__
 
 
-def chat(engine_id: str, prompt: str, image) -> str:
+def chat(engine_id: str, prompt: str, image: ImageLike) -> str:
     """Один forward VLM по картинке. Возвращает текст ответа или ``""`` при
     любой ошибке (endpoint не задан, сеть, не-200, неожиданная форма ответа).
 
@@ -171,7 +177,7 @@ def chat(engine_id: str, prompt: str, image) -> str:
     return chat_with_reason(engine_id, prompt, image)[0]
 
 
-def chat_with_reason(engine_id: str, prompt: str, image) -> Tuple[str, Optional[str]]:
+def chat_with_reason(engine_id: str, prompt: str, image: ImageLike) -> Tuple[str, Optional[str]]:
     """Как chat(), но вместе с причиной неудачи: (текст, None) или ("", причина).
 
     Причина уходит в on_error задания (backend/pipeline_vlm.py) — раньше в UI

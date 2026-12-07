@@ -13,7 +13,7 @@ pdf_extract без этой проверки доверял бы любому н
 
 import re
 import statistics
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 CYR = "а-яёА-ЯЁ"
 LAT = "A-Za-zÀ-ÖØ-öø-ÿ"
@@ -119,22 +119,31 @@ def page_is_usable(words: List[str]) -> bool:
     return text_quality(words) >= PAGE_MIN_QUALITY
 
 
-def diagnose_layer(pages_words: List[List[str]]) -> Dict:
+def diagnose_layer(pages_words: List[List[str]]) -> Dict[str, Any]:
     """Слова по страницам -> сводка по слою документа. recommend: "text_layer" —
     слой годится на всех страницах с текстом, "ocr" — ни на одной, "mixed" —
     часть страниц пойдёт через OCR (backend решает постранично)."""
-    qualities = page_qualities(pages_words)
+    raw_qualities: List[Optional[float]] = [
+        text_quality(words) if len(words) >= MIN_PAGE_WORDS else None for words in pages_words
+    ]
+    qualities = [round(q, 3) if q is not None else None for q in raw_qualities]
     measured = [q for q in qualities if q is not None]
-    with_text = [words for words in pages_words if words]
-    usable = sum(page_is_usable(words) for words in with_text)
-    if with_text and usable == len(with_text):
+    with_text_count = 0
+    usable = 0
+    for words, quality in zip(pages_words, raw_qualities, strict=True):
+        if not words:
+            continue
+        with_text_count += 1
+        if quality is None or quality >= PAGE_MIN_QUALITY:
+            usable += 1
+    if with_text_count and usable == with_text_count:
         recommend = "text_layer"
     elif usable:
         recommend = "mixed"
     else:
         recommend = "ocr"
     return {
-        "pages_without_text": len(pages_words) - len(with_text),
+        "pages_without_text": len(pages_words) - with_text_count,
         "usable_pages": usable,
         "median_quality": round(statistics.median(measured), 3) if measured else None,
         "page_quality": qualities,

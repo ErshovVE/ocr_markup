@@ -16,7 +16,6 @@ GET /v1/models с коротким TTL-кэшем (фронтенд опраши
 import json
 import logging
 import os
-import shutil
 import subprocess
 import threading
 import time
@@ -32,7 +31,9 @@ from backend.config import (
     VLM_ENGINE_META,
     VLM_ENGINES,
     VLM_HEALTHCHECK_TIMEOUT_SECONDS,
+    VLM_MAX_RESPONSE_BYTES,
     VLM_STATUS_CACHE_TTL_SECONDS,
+    resolve_tesseract,
 )
 
 logger = logging.getLogger(__name__)
@@ -45,13 +46,6 @@ SURYA_MODEL_TYPES = {
     "surya": "text_recognition",
     "surya_detector": "text_detection",
 }
-
-
-def _resolve_tesseract() -> Optional[str]:
-    """Путь к бинарнику tesseract: приоритет у явного TESSERACT_CMD, иначе
-    резолвим через PATH. Явный путь убирает риск PATH/CWD-hijack (на Windows
-    shutil.which исторически смотрел в текущий каталог)."""
-    return os.environ.get("TESSERACT_CMD") or shutil.which("tesseract")
 
 
 @dataclass
@@ -67,10 +61,6 @@ _state: Dict[str, ModelState] = {
     "surya_detector": ModelState(),
 }
 _lock = threading.Lock()
-# Отдельный лок на ленивую конструкцию тяжёлых движков в _prepare — _lock
-# защищает только _state, а сами _Engines.* не потокобезопасны при
-# одновременной первой инициализации.
-_prepare_lock = threading.Lock()
 
 # TTL-кэш статусов VLM: (monotonic_ts, {"vlm_<id>": ModelState}) или () — пусто.
 _vlm_cache: Tuple = ()
@@ -78,16 +68,17 @@ _vlm_cache_lock = threading.Lock()
 
 
 def check_tesseract() -> ModelState:
-    binary = _resolve_tesseract()
+    binary = resolve_tesseract()
     if not binary:
         return ModelState("error", "Бинарник tesseract не найден (задайте TESSERACT_CMD)")
     try:
-        output = subprocess.run(
-            [binary, "--list-langs"], capture_output=True, text=True, timeout=5
-        ).stdout
+        proc = subprocess.run([binary, "--list-langs"], capture_output=True, text=True, timeout=5)
     except Exception as e:
         return ModelState("error", f"Не удалось запустить tesseract: {e}")
-    if "rus" not in output:
+    if isinstance(proc.returncode, int) and proc.returncode != 0:
+        return ModelState("error", f"tesseract --list-langs завершился с кодом {proc.returncode}")
+    langs = {line.strip() for line in (proc.stdout or "").splitlines() if line.strip()}
+    if "rus" not in langs:
         return ModelState("error", "Языковой пакет rus не установлен")
     return ModelState("ready")
 
@@ -103,6 +94,9 @@ def _fetch_router_models() -> Optional[Dict[str, dict]]:
             f"{base}/v1/models", timeout=VLM_HEALTHCHECK_TIMEOUT_SECONDS, follow_redirects=False
         )
         response.raise_for_status()
+        content = getattr(response, "content", None)
+        if isinstance(content, (bytes, bytearray)) and len(content) > VLM_MAX_RESPONSE_BYTES:
+            raise RuntimeError(f"ответ /v1/models превысил {VLM_MAX_RESPONSE_BYTES} байт")
         items = response.json().get("data", [])
     except Exception as e:
         logger.warning("llama-server VLM недоступен (%s): %s", base, e)
@@ -132,14 +126,13 @@ def _check_all_vlm() -> Dict[str, ModelState]:
     """Статус всех VLM-движков одним запросом к llama-server, с TTL-кэшем
     (VLM_STATUS_CACHE_TTL_SECONDS): фронтенд опрашивает /models/status по таймеру."""
     global _vlm_cache
-    now = time.monotonic()
     with _vlm_cache_lock:
-        if _vlm_cache and now - _vlm_cache[0] < VLM_STATUS_CACHE_TTL_SECONDS:
+        if _vlm_cache and time.monotonic() - _vlm_cache[0] < VLM_STATUS_CACHE_TTL_SECONDS:
             return dict(_vlm_cache[1])
     models = _fetch_router_models()
     states = {f"vlm_{engine_id}": _model_state(engine_id, models) for engine_id in VLM_ENGINES}
     with _vlm_cache_lock:
-        _vlm_cache = (now, states)
+        _vlm_cache = (time.monotonic(), states)
     return dict(states)
 
 
@@ -170,7 +163,7 @@ def _surya_weights_on_disk(model_type: str) -> bool:
 
 
 def _paddle_weights_on_disk(model_name: str) -> bool:
-    cache_dir = os.environ.get("PADDLE_PDX_CACHE_HOME", os.path.expanduser("~/.paddlex"))
+    cache_dir = os.environ.get("PADDLE_PDX_CACHE_HOME") or os.path.expanduser("~/.paddlex")
     model_dir = Path(cache_dir) / "official_models" / model_name
     return model_dir.is_dir() and any(model_dir.iterdir())
 
@@ -194,22 +187,21 @@ def get_status(include_vlm: bool = True) -> Dict[str, ModelState]:
     return snapshot
 
 
-def _prepare(name: str):
+def _prepare(name: str) -> None:
     with _lock:
         _state[name] = ModelState("checking")
     try:
         from backend.detector import _Engines as DetectorEngines
         from backend.recognizers import _Engines as RecognizerEngines
 
-        with _prepare_lock:
-            if name == "paddle":
-                RecognizerEngines.paddle_cyrillic()
-            elif name == "surya":
-                RecognizerEngines.surya_recognition()
-            elif name == "paddle_detector":
-                DetectorEngines.paddle()
-            elif name == "surya_detector":
-                DetectorEngines.surya()
+        if name == "paddle":
+            RecognizerEngines.paddle_cyrillic()
+        elif name == "surya":
+            RecognizerEngines.surya_recognition()
+        elif name == "paddle_detector":
+            DetectorEngines.paddle()
+        elif name == "surya_detector":
+            DetectorEngines.surya()
         with _lock:
             _state[name] = ModelState("ready")
     except Exception as e:
@@ -223,6 +215,10 @@ def prepare(name: str) -> None:
             "VLM-модели обслуживает llama-server (скачивает init-контейнер vlm-models), "
             "/models/prepare для них не поддерживается — см. scripts/vlm/"
         )
-    if name not in _state:
-        raise ValueError(f"Неизвестная модель: {name}")
+    with _lock:
+        if name not in _state:
+            raise ValueError(f"Неизвестная модель: {name}")
+        if _state[name].status in ("checking", "ready"):
+            return
+        _state[name] = ModelState("checking")
     threading.Thread(target=_prepare, args=(name,), daemon=True).start()

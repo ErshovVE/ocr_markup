@@ -1,5 +1,8 @@
 import logging
-from typing import List, Tuple
+import threading
+from typing import Any, Callable, Dict, List, Tuple
+
+from backend.config import resolve_tesseract
 
 LATIN_MODEL_SIZES = ("tiny", "small", "medium")
 DEFAULT_LATIN_MODEL_SIZE = "small"
@@ -9,50 +12,60 @@ logger = logging.getLogger(__name__)
 
 
 class _Engines:
-    """Ленивый холдер тяжёлых моделей распознавания (Paddle, Surya)"""
+    """Ленивый потокобезопасный холдер тяжёлых моделей распознавания (Paddle, Surya)"""
 
     _paddle_cyrillic = None
-    _paddle_latin = {}
+    _paddle_latin: Dict[str, Any] = {}
     _foundation_predictor = None
     _recognition_predictor = None
+    _lock = threading.Lock()
 
     @classmethod
-    def paddle_cyrillic(cls):
+    def paddle_cyrillic(cls) -> Any:
         if cls._paddle_cyrillic is None:
-            from paddleocr import TextRecognition
+            with cls._lock:
+                if cls._paddle_cyrillic is None:
+                    from paddleocr import TextRecognition
 
-            cls._paddle_cyrillic = TextRecognition(
-                model_name="cyrillic_PP-OCRv5_mobile_rec", enable_mkldnn=False
-            )
+                    cls._paddle_cyrillic = TextRecognition(
+                        model_name="cyrillic_PP-OCRv5_mobile_rec", enable_mkldnn=False
+                    )
         return cls._paddle_cyrillic
 
     @classmethod
-    def paddle_latin(cls, model_size: str = DEFAULT_LATIN_MODEL_SIZE):
+    def paddle_latin(cls, model_size: str = DEFAULT_LATIN_MODEL_SIZE) -> Any:
         if model_size not in LATIN_MODEL_SIZES:
             raise ValueError(f"Неизвестный размер модели PP-OCRv6: {model_size}")
         if model_size not in cls._paddle_latin:
-            from paddleocr import TextRecognition
+            with cls._lock:
+                if model_size not in cls._paddle_latin:
+                    from paddleocr import TextRecognition
 
-            cls._paddle_latin[model_size] = TextRecognition(
-                model_name=f"PP-OCRv6_{model_size}_rec", enable_mkldnn=False
-            )
+                    cls._paddle_latin[model_size] = TextRecognition(
+                        model_name=f"PP-OCRv6_{model_size}_rec", enable_mkldnn=False
+                    )
         return cls._paddle_latin[model_size]
 
     @classmethod
-    def surya_recognition(cls):
+    def surya_recognition(cls) -> Any:
         if cls._recognition_predictor is None:
-            from surya.foundation import FoundationPredictor
-            from surya.recognition import RecognitionPredictor
+            with cls._lock:
+                if cls._recognition_predictor is None:
+                    from surya.foundation import FoundationPredictor
+                    from surya.recognition import RecognitionPredictor
 
-            cls._foundation_predictor = FoundationPredictor()
-            cls._recognition_predictor = RecognitionPredictor(cls._foundation_predictor)
+                    cls._foundation_predictor = FoundationPredictor()
+                    cls._recognition_predictor = RecognitionPredictor(cls._foundation_predictor)
         return cls._recognition_predictor
 
 
-def _paddle_batch(predictor, crops: List, label: str) -> List[Tuple[str, float]]:
+def _run_paddle_batch(
+    get_predictor: Callable[[], Any], crops: List, label: str
+) -> List[Tuple[str, float]]:
     """Один predict() на все кропы страницы — порядок результатов = порядок
-    кропов. Ошибка модели → пустой результат для всех строк батча."""
+    кропов. Ошибка загрузки/инференса модели → пустой результат для всех строк батча."""
     try:
+        predictor = get_predictor()
         results = list(predictor.predict(crops, batch_size=len(crops)))
         if len(results) != len(crops):
             raise RuntimeError(f"ожидалось {len(crops)} результатов, получено {len(results)}")
@@ -65,12 +78,7 @@ def _paddle_batch(predictor, crops: List, label: str) -> List[Tuple[str, float]]
 def recognize_paddle_batch(crops: List) -> List[Tuple[str, float]]:
     """Распознавание русского/кириллического текста через PaddleOCR
     (cyrillic_PP-OCRv5_mobile_rec) — батчем по кропам строк."""
-    try:
-        predictor = _Engines.paddle_cyrillic()
-    except Exception as e:
-        logger.warning(f"Ошибка PaddleOCR: {e}")
-        return [EMPTY_RESULT] * len(crops)
-    return _paddle_batch(predictor, crops, "PaddleOCR")
+    return _run_paddle_batch(_Engines.paddle_cyrillic, crops, "PaddleOCR")
 
 
 def recognize_paddle_latin_batch(
@@ -79,12 +87,9 @@ def recognize_paddle_latin_batch(
     """Распознавание латиницы через PaddleOCR PP-OCRv6 — батчем.
 
     Опциональный движок для не-русского текста."""
-    try:
-        predictor = _Engines.paddle_latin(model_size)
-    except Exception as e:
-        logger.warning(f"Ошибка PaddleOCR PP-OCRv6: {e}")
-        return [EMPTY_RESULT] * len(crops)
-    return _paddle_batch(predictor, crops, "PaddleOCR PP-OCRv6")
+    return _run_paddle_batch(
+        lambda: _Engines.paddle_latin(model_size), crops, "PaddleOCR PP-OCRv6"
+    )
 
 
 def recognize_surya_batch(crops: List) -> List[Tuple[str, float]]:
@@ -119,7 +124,7 @@ def recognize_tesseract_batch(crops: List, lang: str = "rus") -> List[Tuple[str,
     return [recognize_tesseract(crop, lang) for crop in crops]
 
 
-def recognize_tesseract(crop, lang: str = "rus") -> Tuple[str, float]:
+def recognize_tesseract(crop: Any, lang: str = "rus") -> Tuple[str, float]:
     """Распознавание текста через Tesseract
 
     crop — уже вырезанная одна строка текста (см. backend/pipeline.py::
@@ -136,8 +141,11 @@ def recognize_tesseract(crop, lang: str = "rus") -> Tuple[str, float]:
         import pytesseract
         from pytesseract import Output
 
+        cmd = resolve_tesseract()
+        if cmd:
+            pytesseract.pytesseract.tesseract_cmd = cmd
         data = pytesseract.image_to_data(crop, lang=lang, config="--psm 7", output_type=Output.DICT)
-        # int(float(c)): часть сборок Tesseract отдаёт conf строкой вида
+        # float(c): часть сборок Tesseract отдаёт conf строкой вида
         # "95.23", и голый int() на ней кидает ValueError (движок молча даёт
         # пусто из-за внешнего try/except).
         words = [
@@ -146,10 +154,10 @@ def recognize_tesseract(crop, lang: str = "rus") -> Tuple[str, float]:
             if float(c) != -1 and w.strip()
         ]
         if not words:
-            return "", 0.0
+            return EMPTY_RESULT
         text = " ".join(w for w, _ in words)
         avg_conf = sum(c for _, c in words) / len(words) / 100.0
         return text, avg_conf
     except Exception as e:
         logger.warning(f"Ошибка Tesseract: {e}")
-        return "", 0.0
+        return EMPTY_RESULT

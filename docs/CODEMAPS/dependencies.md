@@ -12,14 +12,14 @@
 - Pillow (WebP crops) · pypdfium2 5.x (render + text layer) · httpx (VLM client)
 
 ## Frontend (`frontend/requirements.txt`)
-streamlit ≥1.37 · Pillow · requests (→ backend, `CONSENSUS_BACKEND_URL`). PyInstaller for the .exe (not listed).
+streamlit ≥1.37 · Pillow · requests (→ backend, `CONSENSUS_BACKEND_URL`). PyInstaller for the .exe (`frontend/requirements-build.txt`, `frontend/build_exe.py`).
 
 ## Dev (`requirements-dev.txt`)
 pytest, pytest-cov, ruff (config in pyproject.toml), pip-audit, pypdfium2 + numpy (pdf_extract tests). Augraphy is
 deliberately not here — degrade tests that need it skip.
 
 ## External services / runtimes
-- llama.cpp `llama-server` (ghcr.io/ggml-org/llama.cpp:server-b11206 / server-cuda) in router mode, one model loaded at a
+- llama.cpp `llama-server` (ghcr.io/ggml-org/llama.cpp:server-b11206 / server-cuda-b11206) in router mode, one model loaded at a
   time; GGUF presets in `scripts/vlm/models.ini`, fetched by `scripts/vlm/fetch_models.py` (compose `vlm-models`).
   VLM_ENDPOINT (default http://localhost:8080; `http://llama-vlm:8080` in compose).
 - Model downloads on first use: PaddleX and Surya caches (compose volumes `paddleocr-models`, `surya-models`).

@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from backend import pipeline_vlm
+from backend import dataset_io, pipeline_vlm
 from backend.config import VLM_MAX_IMAGE_SIDE
 
 PAGE_W, PAGE_H = 300, 200
@@ -94,7 +94,7 @@ def _run(input_dir, output_dir, **overrides):
 
 
 def _no_save(monkeypatch):
-    monkeypatch.setattr(pipeline_vlm, "_save_crop", lambda *a, **k: None)
+    monkeypatch.setattr(dataset_io, "save_crop", lambda *a, **k: None)
 
 
 def test_writes_good_line_in_crop_tab_text_format(monkeypatch, one_png, tmp_path):
@@ -345,7 +345,7 @@ def test_out_of_bounds_bbox_is_clamped_to_the_page(monkeypatch, one_png, tmp_pat
     monkeypatch.setattr(
         pipeline_vlm.vlm_client, "chat", lambda *a, **k: "весь лист(0,0),(2000,2000)"
     )
-    monkeypatch.setattr(pipeline_vlm, "_save_crop", lambda crop, path: saved.append(crop.shape))
+    monkeypatch.setattr(dataset_io, "save_crop", lambda crop, path: saved.append(crop.shape))
 
     events, good, review = _run(one_png, tmp_path / "out")
 
@@ -366,7 +366,7 @@ def test_native_boxes_align_after_page_downscale(monkeypatch, tmp_path):
     monkeypatch.setattr(
         pipeline_vlm.vlm_client, "chat", lambda *a, **k: "чёрная зона(500,0),(1000,500)"
     )
-    monkeypatch.setattr(pipeline_vlm, "_save_crop", lambda crop, path: saved.append(crop))
+    monkeypatch.setattr(dataset_io, "save_crop", lambda crop, path: saved.append(crop))
 
     events, good, review = _run(tmp_path, tmp_path / "out")
 

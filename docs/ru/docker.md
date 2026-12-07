@@ -77,7 +77,7 @@ docker compose --profile vlm-gpu up -d      # GPU (llama.cpp:server-cuda; нуж
 | Сервис | Профиль | Порт | Что делает |
 |---|---|---|---|
 | `vlm-models` | `vlm-cpu`, `vlm-gpu` | — | одноразовый init: качает GGUF в volume `vlm-models` (коммиты HF запинены, `scripts/vlm/fetch_models.py`) и патчит mmproj PaddleOCR-VL для `Spotting:` |
-| `llama-vlm` | `vlm-cpu` | 8080 | `llama-server --models-preset scripts/vlm/models.ini --models-max 1` |
+| `llama-vlm` | `vlm-cpu` | 8080 | `llama-server --models-preset /models.ini --models-max ${VLM_MODELS_MAX:-1} --host 0.0.0.0 --port 8080` |
 | `llama-vlm-gpu` | `vlm-gpu` | 8080 | то же на CUDA-сборке, сетевой alias `llama-vlm` |
 
 - Сервис `backend` уже получает `VLM_ENDPOINT=http://llama-vlm:8080`; не кладите
@@ -99,7 +99,7 @@ Frontend (контекст сборки — корень репозитория)
 
 ```bash
 docker build -f frontend/Dockerfile -t ocr-markup-frontend .
-docker run --rm -p 8501:8501 -v "$(pwd)/data:/data" ocr-markup-frontend
+docker run --rm -p 127.0.0.1:8501:8501 -v "$(pwd)/data:/data" ocr-markup-frontend
 ```
 
 Backend (контекст сборки — корень репозитория, не `backend/`, так как образ
@@ -107,7 +107,7 @@ Backend (контекст сборки — корень репозитория, 
 
 ```bash
 docker build -f backend/Dockerfile -t ocr-markup-backend .
-docker run --rm -p 8756:8756 -v "$(pwd)/data:/data" ocr-markup-backend
+docker run --rm -p 127.0.0.1:8756:8756 -e OCR_DATA_ROOT=/data -v "$(pwd)/data:/data" ocr-markup-backend
 ```
 
 ## Важно
@@ -118,7 +118,7 @@ docker run --rm -p 8756:8756 -v "$(pwd)/data:/data" ocr-markup-backend
 - Backend — это спайк без аутентификации, который принимает произвольные
   `input_dir`/`output_dir` в теле запроса (см. `backend/README.md`).
   `OCR_DATA_ROOT=/data` (задан в `docker-compose.yml`) ограничивает их
-  смонтированным volume'ом; не ограничивайте секцию `volumes` продакшн-данными
+  смонтированным volume'ом; не монтируйте в секции `volumes` продакшн-данные
   без необходимости.
 - Backend-образ тяжёлый (PaddleOCR + SuryaOCR + системный Tesseract) — первая
   сборка и первый запуск (скачивание ML-моделей) могут занять продолжительное

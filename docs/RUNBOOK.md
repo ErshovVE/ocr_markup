@@ -18,7 +18,7 @@ issues. It has no escalation/on-call procedures, since the project has none.
 cd frontend && streamlit run app.py --server.enableXsrfProtection=false
 
 # Backend (from repo root — absolute backend.* imports)
-uvicorn backend.main:app --reload
+uvicorn backend.main:app --host 127.0.0.1 --port 8756 --reload
 ```
 Important: working directories are entered in the UI as `/data/...` — that's
 the Docker-mount convention (see below); such a path doesn't exist under a
@@ -71,12 +71,12 @@ equivalent readiness signal:
 ```bash
 curl http://127.0.0.1:8756/models/status
 ```
-Response: `{"paddle": {...}, "surya": {...}, "tesseract": {...}}`, each one —
+Response: `{"paddle": {...}, "surya": {...}, "paddle_detector": {...}, "surya_detector": {...}, "tesseract": {...}}`, each one —
 `{"status": "not_checked"|"checking"|"ready"|"error", "detail": ...}`.
 The response also has one `vlm_<id>` key per VLM engine (`vlm_paddleocr_vl`,
 `vlm_glm_ocr`, `vlm_hunyuan_ocr`, `vlm_dots_ocr`, `vlm_unlimited_ocr`) — a ping
 of that engine's `/v1/models`, cached for a few seconds.
-The frontend polls this same endpoint in `generation_view.py::_render_model_status`.
+The frontend fetches and caches this endpoint in `generation_view.py::_render_model_status` (refreshed on button click).
 
 Job status for a specific run: `GET /status/{job_id}` →
 `{"status": "running"|"done"|"error"|"cancelled", "error": ..., "error_count": ...,
@@ -108,7 +108,7 @@ lost with the process's memory): `GET /jobs/status_snapshot?output_dir=...`
 | `POST /run` with `degrade_page_share > 0` returns 422 mentioning augraphy | `augraphy` isn't installed in the backend environment (the effect set is built at request validation) | Reinstall `backend/requirements.txt` / rebuild the backend image; check with `python -c "import augraphy"` |
 | `/status` errors "Порча страницы не удалась …", or `libpng error: bad adaptive filter value` in the logs | An internal Augraphy/numba failure on one page; the libpng message comes from BleedThrough reading a page from the shared `augraphy_cache/` while another process rewrites it | Nothing is lost: the page is cut from the clean render. If it happens on every page, drop the failing effect via `degrade_effects` |
 | An `augraphy_cache/` folder appears in the working directory | Augraphy keeps up to 30 recent pages there for BleedThrough (the "back side" of the sheet) | Expected, bounded and gitignored; safe to delete between runs |
-| `POST /run` accepts an arbitrary path and overwrites files there | A deliberate lack of path validation — a local, single-user, unauthenticated spike | Don't run the backend on a shared/multi-user machine as-is (see `backend/README.md`) |
+| `POST /run` accepts an arbitrary path and overwrites files there | Path confinement is optional: active when `OCR_DATA_ROOT` is set (Docker Compose sets `OCR_DATA_ROOT=/data`), off by default for native single-user runs | Set `OCR_DATA_ROOT` or run via Docker Compose; don't expose the unauthenticated backend on a shared/multi-user machine (see `backend/README.md`) |
 
 ## Rollback
 

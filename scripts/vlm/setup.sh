@@ -18,7 +18,11 @@ while [ $# -gt 0 ]; do
     --cpu) MODE="cpu" ;;
     --gpu) MODE="gpu" ;;
     --native) MODE="native" ;;
-    --backend-url) BACKEND_URL="$2"; shift ;;
+    --backend-url)
+      [ $# -ge 2 ] || { echo "Аргумент --backend-url требует значение" >&2; exit 2; }
+      BACKEND_URL="$2"
+      shift
+      ;;
     *) echo "Неизвестный аргумент: $1" >&2; exit 2 ;;
   esac
   shift
@@ -27,11 +31,26 @@ done
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 
+PYTHON_BIN=""
+if command -v python3 >/dev/null 2>&1; then
+  PYTHON_BIN="python3"
+elif command -v python >/dev/null 2>&1; then
+  PYTHON_BIN="python"
+fi
+
 selfcheck() {
   echo
   echo "== GET ${BACKEND_URL}/models/status =="
-  curl -sf "${BACKEND_URL}/models/status" | python -m json.tool 2>/dev/null \
-    || echo "(backend недоступен на ${BACKEND_URL} — запустите его и повторите проверку)"
+  local body
+  if ! body="$(curl -sf "${BACKEND_URL}/models/status")"; then
+    echo "(backend недоступен на ${BACKEND_URL} — запустите его и повторите проверку)"
+    return 0
+  fi
+  if [ -n "$PYTHON_BIN" ]; then
+    printf '%s' "$body" | "$PYTHON_BIN" -m json.tool 2>/dev/null || printf '%s\n' "$body"
+  else
+    printf '%s\n' "$body"
+  fi
 }
 
 run_compose() {
@@ -53,19 +72,31 @@ case "$MODE" in
     run_compose vlm-gpu
     ;;
   native)
+    [ -n "$PYTHON_BIN" ] || { echo "python3/python не найден" >&2; exit 1; }
     command -v llama-server >/dev/null || {
       echo "llama-server не найден — поставьте llama.cpp (сборка b11206 или новее)" >&2; exit 1; }
-    python -c "import huggingface_hub, gguf" 2>/dev/null || {
+    "$PYTHON_BIN" -c "import huggingface_hub, gguf" 2>/dev/null || {
       echo "нужны пакеты: pip install huggingface_hub==2.0.0 gguf==0.19.0" >&2; exit 1; }
     VLM_DIR="$REPO_ROOT/.vlm"
     mkdir -p "$VLM_DIR/models"
-    python scripts/vlm/fetch_models.py "$VLM_DIR/models"
-    # models.ini ссылается на /models (путь в контейнере) — подставляем локальную папку.
-    sed "s#= /models/#= $VLM_DIR/models/#" scripts/vlm/models.ini > "$VLM_DIR/models.ini"
+    "$PYTHON_BIN" scripts/vlm/fetch_models.py "$VLM_DIR/models"
+    # models.ini ссылается на /models (путь в контейнере) — подставляем локальную папку без sed.
+    "$PYTHON_BIN" -c '
+import pathlib, sys
+src, dst, prefix = sys.argv[1], sys.argv[2], sys.argv[3]
+text = pathlib.Path(src).read_text(encoding="utf-8")
+pathlib.Path(dst).write_text(text.replace("= /models/", f"= {prefix}"), encoding="utf-8", newline="\n")
+' "scripts/vlm/models.ini" "$VLM_DIR/models.ini" "$VLM_DIR/models/"
     echo "Запускаю llama-server (router) в фоне на :8080..."
     nohup llama-server --models-preset "$VLM_DIR/models.ini" --models-max "${VLM_MODELS_MAX:-1}" \
       --host 127.0.0.1 --port 8080 > "$VLM_DIR/llama-server.log" 2>&1 &
-    echo "  лог: $VLM_DIR/llama-server.log"
+    SERVER_PID=$!
+    sleep 1
+    if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+      echo "llama-server завершился сразу после старта — см. $VLM_DIR/llama-server.log" >&2
+      exit 1
+    fi
+    echo "  PID: $SERVER_PID, лог: $VLM_DIR/llama-server.log"
     echo
     echo "# Нативный backend (uvicorn на хосте): добавьте в его окружение"
     echo "export VLM_ENDPOINT=http://localhost:8080"

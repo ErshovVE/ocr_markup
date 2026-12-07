@@ -4,3 +4,5 @@
 # Dockerfile тоже читается в Linux: RUN-строки с "\" на конце и CRLF — источник
 # трудноуловимых сбоев сборки.
 Dockerfile* text eol=lf
+# Пресеты llama-server (scripts/vlm/models.ini) монтируются в Linux-контейнер.
+*.ini text eol=lf

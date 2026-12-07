@@ -7,7 +7,6 @@ FLAGS = {"ru": "🇷🇺", "en": "🇬🇧"}
 STRINGS = {
     "ru": {
         # app.py
-        "page_title": "Инструмент разметки OCR",
         "app_title": "🖼️ OCR Разметка",
         "mode_landing_subheader": "Выберите режим работы",
         "mode_generation_btn": "🤖 Авторазметка",
@@ -161,10 +160,14 @@ STRINGS = {
         "vlm_endpoint_missing": "{name}: модель недоступна — поднимите llama.cpp "
         "(docker compose --profile vlm-cpu, см. scripts/vlm/)",
         "choose_vlm_models_error": "Выберите хотя бы одну модель VLM",
+        # image_ops.py / annotations.py / manual_mode.py
+        "image_load_error": "Ошибка загрузки изображения: {err}",
+        "image_rotate_error": "Ошибка поворота: {err}",
+        "invalid_dest_path": "недопустимый путь назначения",
+        "file_decode_error": "Не удалось прочитать файл в UTF-8/CP1251: {err}",
     },
     "en": {
         # app.py
-        "page_title": "OCR Markup Tool",
         "app_title": "🖼️ OCR Markup",
         "mode_landing_subheader": "Choose a mode",
         "mode_generation_btn": "🤖 Auto-labeling",
@@ -319,6 +322,11 @@ STRINGS = {
         "vlm_endpoint_missing": "{name}: model unavailable — start llama.cpp "
         "(docker compose --profile vlm-cpu, see scripts/vlm/)",
         "choose_vlm_models_error": "Choose at least one VLM model",
+        # image_ops.py / annotations.py / manual_mode.py
+        "image_load_error": "Failed to load image: {err}",
+        "image_rotate_error": "Failed to rotate image: {err}",
+        "invalid_dest_path": "invalid destination path",
+        "file_decode_error": "Failed to decode file as UTF-8/CP1251: {err}",
     },
 }
 
@@ -328,7 +336,7 @@ def get_lang() -> str:
     return st.session_state.get(LANG_KEY, DEFAULT_LANG)
 
 
-def set_lang(lang: str):
+def set_lang(lang: str) -> None:
     st.session_state[LANG_KEY] = lang
 
 
@@ -339,7 +347,7 @@ def t(key: str, **kwargs) -> str:
     return template.format(**kwargs) if kwargs else template
 
 
-def render_language_switch():
+def render_language_switch() -> None:
     """Переключатель языка (флаги) — вызывается один раз в самом верху страницы"""
     if LANG_KEY not in st.session_state:
         st.session_state[LANG_KEY] = DEFAULT_LANG

@@ -12,9 +12,10 @@ backend.detector.Detector — см. docs/testing.md).
 """
 
 import math
-from typing import List, Tuple
+from typing import List, Sequence, Tuple
 
 Polygon = List[List[int]]
+BBox = Tuple[float, float, float, float]
 
 
 def rect_polygon(x0: float, y0: float, x1: float, y1: float) -> Polygon:
@@ -24,17 +25,17 @@ def rect_polygon(x0: float, y0: float, x1: float, y1: float) -> Polygon:
     return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
 
 
-def polygon_bbox(poly) -> Tuple[int, int, int, int]:
+def polygon_bbox(poly: Sequence[Sequence[float]]) -> BBox:
     """Осезависимый bbox (min_x, min_y, max_x, max_y) по вершинам полигона."""
     xs = [p[0] for p in poly]
     ys = [p[1] for p in poly]
     return min(xs), min(ys), max(xs), max(ys)
 
 
-def iou(poly_a, poly_b) -> float:
-    """IoU двух полигонов по их осезависимым bbox (0.0 при непересечении)."""
-    ax0, ay0, ax1, ay1 = polygon_bbox(poly_a)
-    bx0, by0, bx1, by1 = polygon_bbox(poly_b)
+def bbox_iou(bbox_a: BBox, bbox_b: BBox) -> float:
+    """IoU двух осезависимых bbox (0.0 при непересечении)."""
+    ax0, ay0, ax1, ay1 = bbox_a
+    bx0, by0, bx1, by1 = bbox_b
     ix0, iy0 = max(ax0, bx0), max(ay0, by0)
     ix1, iy1 = min(ax1, bx1), min(ay1, by1)
     inter = max(0.0, ix1 - ix0) * max(0.0, iy1 - iy0)
@@ -46,10 +47,17 @@ def iou(poly_a, poly_b) -> float:
     return inter / union
 
 
-def clamped_bbox(poly, width: int, height: int) -> Tuple[int, int, int, int]:
+def iou(poly_a: Sequence[Sequence[float]], poly_b: Sequence[Sequence[float]]) -> float:
+    """IoU двух полигонов по их осезависимым bbox (0.0 при непересечении)."""
+    return bbox_iou(polygon_bbox(poly_a), polygon_bbox(poly_b))
+
+
+def clamped_bbox(
+    poly: Sequence[Sequence[float]], width: int, height: int
+) -> Tuple[int, int, int, int]:
     """Целочисленный bbox полигона, зажатый в границы картинки width×height.
 
-    Общий для всех путей вырезания кропа (см. backend/pipeline.py::crop_by_polygon).
+    Общий для всех путей вырезания кропа (см. backend/dataset_io.py::crop_by_polygon).
     bbox — по ВСЕМ вершинам, а не box[0]/box[2]: у наклонного четырёхугольника
     детектора Paddle эти две вершины не обязаны быть левым-верхним/правым-нижним.
     Зажим обязателен: отрицательный старт numpy-среза считается с конца массива
@@ -63,6 +71,6 @@ def clamped_bbox(poly, width: int, height: int) -> Tuple[int, int, int, int]:
     return x0, y0, x1, y1
 
 
-def scale_polygon(poly, sx: float, sy: float) -> Polygon:
+def scale_polygon(poly: Sequence[Sequence[float]], sx: float, sy: float) -> List[List[float]]:
     """Полигон, масштабированный по осям (перевод между пространствами страницы)."""
     return [[p[0] * sx, p[1] * sy] for p in poly]

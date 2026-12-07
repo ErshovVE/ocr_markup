@@ -25,10 +25,13 @@ import copy
 import json
 import os
 import random
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
+
+_DEGRADE_RNG_LOCK = threading.Lock()
 
 # Пороги legible(). По всей строке: доля пикселей текста, оставшихся текстом, и доля фона,
 # ставшего похожим на текст (пятна, полосы поверх букв). То же по окнам шириной в полвысоты
@@ -167,6 +170,8 @@ def spec_errors(spec: Any, where: str) -> List[str]:
     if not isinstance(spec.get("params", {}), dict):
         errors.append(f"{where}: 'params' должно быть словарём, получено {spec['params']!r}")
     if "one_of" in spec:
+        if "params" in spec:
+            errors.append(f"{where}: 'params' не поддерживается вместе с 'one_of'")
         children = spec["one_of"]
         if not isinstance(children, list) or not children:
             errors.append(f"{where}: 'one_of' должно быть непустым списком, получено {children!r}")
@@ -212,8 +217,9 @@ def _params(raw: Dict[str, Any]) -> Dict[str, Any]:
     return {k: tuple(v) if isinstance(v, list) else v for k, v in raw.items()}
 
 
-def build_effect(spec: Dict[str, Any]):
+def build_effect(spec: Dict[str, Any]) -> Any:
     import augraphy
+    from augraphy.base.augmentation import Augmentation
 
     errors = spec_errors(spec, "эффект")
     if errors:
@@ -221,9 +227,12 @@ def build_effect(spec: Dict[str, Any]):
     p = float(spec.get("p", 1.0))
     if "one_of" in spec:
         return augraphy.OneOf([build_effect({**child, "p": 1.0}) for child in spec["one_of"]], p=p)
-    cls = getattr(augraphy, spec["name"], None)
-    if cls is None:
-        raise ValueError(f"нет такого эффекта Augraphy: {spec['name']!r}")
+    name = spec["name"]
+    if not isinstance(name, str) or name.startswith("_"):
+        raise ValueError(f"недопустимое имя эффекта Augraphy: {name!r}")
+    cls = getattr(augraphy, name, None)
+    if not (isinstance(cls, type) and issubclass(cls, Augmentation)):
+        raise ValueError(f"нет такого эффекта Augraphy: {name!r}")
     return cls(p=p, **_params(spec.get("params") or {}))
 
 
@@ -256,21 +265,23 @@ def degrade_page(
     # страницы и возвращаем random/np.random остального кода. Повтор побайтный не всегда:
     # у jit-функций numba свой генератор, а BleedThrough берёт «оборот» листа из общего
     # кэша augraphy_cache/ (до 30 последних страниц) в текущей папке.
-    py_state, np_state = random.getstate(), np.random.get_state()
-    try:
-        random.seed(seed)
-        np.random.seed(seed)
-        cv2.setRNGSeed(seed % 2**31)
-        pipeline = augraphy.AugraphyPipeline(  # конструкторы эффектов тоже тянут случайные числа
-            **{
-                f"{phase}_phase": [build_effect(s) for s in effects.get(phase, [])]
-                for phase in PHASES
-            }
-        )
-        out = pipeline(image)
-    finally:
-        random.setstate(py_state)
-        np.random.set_state(np_state)
+    with _DEGRADE_RNG_LOCK:
+        py_state, np_state = random.getstate(), np.random.get_state()
+        try:
+            random.seed(seed)
+            np.random.seed(seed)
+            cv2.setRNGSeed(seed % 2**31)
+            # конструкторы эффектов тоже тянут случайные числа
+            pipeline = augraphy.AugraphyPipeline(
+                **{
+                    f"{phase}_phase": [build_effect(s) for s in effects.get(phase, [])]
+                    for phase in PHASES
+                }
+            )
+            out = pipeline(image)
+        finally:
+            random.setstate(py_state)
+            np.random.set_state(np_state)
     if out.ndim == 2 and image.ndim == 3:
         out = np.repeat(out[:, :, None], image.shape[2], axis=2)
     if out.shape != image.shape:
@@ -351,53 +362,57 @@ def _pdf_files(path: str) -> List[str]:
     return sorted(os.path.join(path, n) for n in os.listdir(path) if n.lower().endswith(".pdf"))
 
 
+def _preview_pdf(
+    file_path: str, out_dir: str, options: DegradeOptions, dpi: int, log: Any
+) -> int:
+    import pypdfium2 as pdfium
+    from PIL import Image
+
+    from backend import pdf_extract
+
+    written = 0
+    doc = pdfium.PdfDocument(file_path)
+    try:
+        stem = os.path.splitext(os.path.basename(file_path))[0]
+        for page_index in range(len(doc)):
+            page = doc[page_index]
+            try:
+                image = pdf_extract.render_page(page, dpi=dpi)
+            finally:
+                page.close()
+            noisy = maybe_degrade_page(image, options, page_seed(options, file_path, page_index))
+            name = f"{stem}_p{page_index + 1:03d}.webp"
+            shown = image if noisy is None else noisy
+            Image.fromarray(shown).save(
+                os.path.join(out_dir, name), "WEBP", lossless=True, quality=100
+            )
+            log.write(
+                json.dumps(
+                    {
+                        "file": file_path,
+                        "page": page_index + 1,
+                        "image": name,
+                        "degraded": noisy is not None,
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
+            written += 1
+    finally:
+        doc.close()
+    return written
+
+
 def preview(input_path: str, out_dir: str, options: DegradeOptions, dpi: int) -> int:
     """Рендерит страницы PDF, портит долю page_share и пишет страницы в WebP без потерь
     (как кропы pipeline) + pages.jsonl (файл, страница, испорчена ли). Возвращает число
     записанных страниц."""
-    import cv2
-    import pypdfium2 as pdfium
-
-    from backend import pdf_extract
-
     os.makedirs(out_dir, exist_ok=True)
     written = 0
     with open(os.path.join(out_dir, "pages.jsonl"), "w", encoding="utf-8") as log:
         for file_path in _pdf_files(input_path):
-            doc = pdfium.PdfDocument(file_path)
-            try:
-                for page_index in range(len(doc)):
-                    page = doc[page_index]
-                    try:
-                        image = pdf_extract.render_page(page, dpi=dpi)
-                    finally:
-                        page.close()
-                    noisy = maybe_degrade_page(
-                        image, options, page_seed(options, file_path, page_index)
-                    )
-                    stem = os.path.splitext(os.path.basename(file_path))[0]
-                    name = f"{stem}_p{page_index + 1:03d}.webp"
-                    shown = image if noisy is None else noisy
-                    cv2.imwrite(
-                        os.path.join(out_dir, name),
-                        cv2.cvtColor(shown, cv2.COLOR_RGB2BGR),
-                        [cv2.IMWRITE_WEBP_QUALITY, 101],  # 101 -- без потерь
-                    )
-                    log.write(
-                        json.dumps(
-                            {
-                                "file": file_path,
-                                "page": page_index + 1,
-                                "image": name,
-                                "degraded": noisy is not None,
-                            },
-                            ensure_ascii=False,
-                        )
-                        + "\n"
-                    )
-                    written += 1
-            finally:
-                doc.close()
+            written += _preview_pdf(file_path, out_dir, options, dpi, log)
     return written
 
 

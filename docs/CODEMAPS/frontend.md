@@ -12,12 +12,12 @@ app.py::main()
 ├─ generation → src/ui/generation_view.py::render_generation_mode()
 │   ├─ tab models: _render_model_status() — GET /models/status (cached), POST /models/prepare; VLM rows (no download)
 │   └─ tab run: _render_run_controls()
-│       ├─ run type classic | vlm → _render_classic_run_form (engines "N из M", detector, lang, PDF text layer,
-│       │   OCR fallback) | _render_vlm_run_form (vlm_engines, min agree, IoU); _render_label_options
+│       ├─ run type classic | vlm → _render_classic_run_form (detector, score_threshold, engines "N из M",
+│       │   preferred_model, PDF text layer) | _render_vlm_run_form (vlm_engines, min agree, IoU); _render_label_options
 │       │   (append_crop_size, normalize_labels, alphabet_file) → _submit_run → POST /run (warnings shown)
 │       └─ _render_job_tracker_section — _adopt_active_job (GET /jobs/active after F5), _render_live_tracker
 │           (GET /status every 2 s), cancel (POST /jobs/{id}/cancel), snapshot (GET /jobs/status_snapshot),
-│           _render_go_to_manual_button → _build_manager_from_output → manual mode (filter "diverged" if any)
+│           _render_go_to_manual_button → _build_manager_from_output (review.txt + good.txt/needs_review.txt) → manual mode (filter "diverged" if any)
 └─ manual → src/ui/manual_mode.py::render_manual_mode()
     ├─ upload/working dir → AnnotationManager (skipped when generation already set session_state.manager)
     ├─ src/ui/list_view.py::render_image_list — filters all/unmarked/marked/diverged, pagination, ⚠️ on diverged
@@ -34,11 +34,12 @@ src/hotkeys.py (54) — JS hotkeys matched to literal ←/→ button text · src
 src/ui/generation_view.py (574) — see tree above · wrapper.py — PyInstaller entry
 
 ## Deliberately not in the UI
-`degrade_*` options of POST /run (page degradation) — API/CLI only by design: the UI is for labeling real documents
-via OCR/VLM, while degradation is batch dataset production for clean-label sources (synthetic, born-digital PDFs),
-driven by scripts or doc-generator's balancer; degraded crops in manual review would also invite "fixing" correct labels.
+- `degrade_*` options of POST /run (page degradation) — API/CLI only by design: the UI is for labeling real documents
+  via OCR/VLM, while degradation is batch dataset production for clean-label sources (synthetic, born-digital PDFs),
+  driven by scripts or doc-generator's balancer; degraded crops in manual review would also invite "fixing" correct labels.
+- `lang`, `latin_model_size`, `pdf_ocr_fallback` — API-only defaults (`"ru"`, `"small"`, `True`).
 
 ## State
 Only `st.session_state`: manager, current_idx, current_page, page_size, filter_option, unsaved_changes,
-confirm_delete, show_backups, app_mode, lang, models_status_cache, consensus_job_id, consensus_status_data,
-consensus_snapshot.
+confirm_delete, show_backups, hotkey_trigger, app_mode, lang, models_status_cache, consensus_job_id,
+consensus_status_data, consensus_snapshot.

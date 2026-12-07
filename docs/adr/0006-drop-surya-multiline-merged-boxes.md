@@ -14,7 +14,7 @@ text for that box, observed specifically with Surya's own recognizer output.
 
 ## Decision
 
-In `_process_boxes` (`backend/pipeline.py`), when `detector_engine=="surya"`
+In `_write_voted_line` (called from `_process_boxes` in `backend/pipeline.py`), when `detector_engine=="surya"`
 and any recognizer's output for a box contains `\n`, the line is dropped
 entirely: no crop is saved, nothing is written to `good.txt`/`needs_review.txt`/
 `debug.jsonl`. The event is logged via the existing `on_error` channel

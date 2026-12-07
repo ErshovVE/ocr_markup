@@ -220,3 +220,4 @@ predict.py
 .vlm/
 .env.vlm
 augraphy_cache/
+.agents/

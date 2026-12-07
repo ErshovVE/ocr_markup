@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import re
 import shutil
@@ -12,10 +13,10 @@ from src.i18n import t
 from src.models import ImageRecord
 
 DEBUG_FILENAME = "debug.jsonl"
-
-# Необязательный хвост строки датасета "\t{w}\t{h}" — размер кропа в пикселях
-# (backend/pipeline.py::_dataset_line при append_crop_size=True).
+_IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp")
 _CROP_SIZE_SUFFIX_RE = re.compile(r"^(.*)\t(\d+)\t(\d+)$", re.DOTALL)
+
+logger = logging.getLogger(__name__)
 
 
 def split_crop_size(annotation: str) -> Tuple[str, Optional[Tuple[int, int]]]:
@@ -35,60 +36,62 @@ def format_line(relative_path: str, annotation: str, crop_size: Optional[Tuple[i
     return f"{relative_path}\t{annotation}\t{width}\t{height}"
 
 
+def _atomic_write_text(path: Path, content: str) -> None:
+    tmp = path.with_name(f"{path.name}.tmp")
+    tmp.write_text(content, encoding="utf-8")
+    os.replace(tmp, path)
+
+
 class AnnotationManager:
     """Класс для управления аннотациями с отложенным сохранением"""
 
-    def __init__(self, base_dir: str, annotation_file: str):
+    def __init__(self, base_dir: str, annotation_file: str) -> None:
         self.base_dir = Path(base_dir)
         self.annotation_file = Path(annotation_file)
         self.records: Dict[str, ImageRecord] = {}
         self.modified_records: Set[str] = set()
         self.cache_path: Optional[Path] = None
         self.backup_manager = BackupManager(self.base_dir)
-        # relative_path (как в rec.txt, "crops/xxx.webp") -> запись
-        # debug.jsonl ({"bucket", "engine", "diverged", "engines": {...}}).
-        # Пусто, если рядом с рабочей директорией нет debug.jsonl (например,
-        # при чисто ручной разметке без авторазметки) — см. _load_debug_file.
         self.debug_by_path: Dict[str, dict] = {}
-        # load_from_file может быть вызван несколько раз на один manager
-        # (см. generation_view.py::_build_manager_from_output — по разу на
-        # good.txt/needs_review.txt) — файл должен читаться и парситься
-        # только один раз, а не при каждом вызове.
         self._debug_file_loaded = False
+        self._dirty = False
+
+    def _record_key(self, absolute_path: Path, relative_path: str) -> str:
+        """Базовое имя файла — ключ по умолчанию; при коллизии имён из разных
+        подпапок переключается на нормализованный relative_path, чтобы не затереть запись."""
+        name = absolute_path.name
+        existing = self.records.get(name)
+        if existing is None or existing.relative_path == relative_path:
+            return name
+        return relative_path.replace("\\", "/")
 
     def load_from_file(self, file_contents: str) -> Tuple[bool, str]:
-        """Загружает данные из файла"""
+        """Загружает данные из файла."""
         try:
-            lines = file_contents.splitlines()
-            image_extensions = (".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp")
             resolved_base_dir = self.base_dir.resolve()
-
             skipped_missing = 0
-            for line in lines:
+            for line in file_contents.splitlines():
                 if not line.strip():
                     continue
-
                 parts = line.split("\t", 1)
                 relative_path = parts[0].strip()
-                annotation, crop_size = split_crop_size(parts[1]) if len(parts) == 2 else ("", None)
+                annotation, crop_size = (
+                    split_crop_size(parts[1]) if len(parts) == 2 else ("", None)
+                )
                 annotation = annotation.strip()
 
                 absolute_path = (self.base_dir / relative_path).resolve()
-
                 if not absolute_path.is_relative_to(resolved_base_dir):
                     continue
                 if not (
-                    absolute_path.exists() and absolute_path.suffix.lower() in image_extensions
+                    absolute_path.exists() and absolute_path.suffix.lower() in _IMAGE_EXTENSIONS
                 ):
-                    # Картинки нет на диске (или это не изображение). Такую
-                    # строку save_changes затем НЕ перезапишет в rec.txt —
-                    # предупреждаем, чтобы «пропажа» строк не была молчаливой.
-                    if relative_path and absolute_path.suffix.lower() in image_extensions:
+                    if relative_path and absolute_path.suffix.lower() in _IMAGE_EXTENSIONS:
                         skipped_missing += 1
                     continue
 
-                img_name = absolute_path.name
-                self.records[img_name] = ImageRecord(
+                key = self._record_key(absolute_path, relative_path)
+                self.records[key] = ImageRecord(
                     relative_path=relative_path,
                     absolute_path=str(absolute_path),
                     annotation=annotation,
@@ -101,7 +104,6 @@ class AnnotationManager:
             if not self.records:
                 return False, t("no_image_files_found")
 
-            # Загружаем статусы из кэша
             self._load_status_cache()
             self._load_debug_file()
             return True, ""
@@ -109,114 +111,108 @@ class AnnotationManager:
         except Exception as e:
             return False, t("load_error", err=e)
 
-    def _load_debug_file(self):
-        """Загружает debug.jsonl (детали авторазметки — тексты/score всех
-        3 движков на строку), если он есть рядом с рабочей директорией — см.
-        backend/pipeline.py::run(). Лучшее-из-возможного: отсутствие или
-        повреждённость файла не должны мешать обычной разметке, поэтому
-        любая ошибка просто оставляет debug_by_path пустым.
-
-        Чтение и парсинг файла происходит не более одного раза за жизнь
-        manager'а (см. _debug_file_loaded в __init__), а вот простановка
-        diverged повторяется при каждом вызове — load_from_file может
-        добавлять новые records по частям (см. _build_manager_from_output),
-        и им тоже нужно подхватить уже загруженный debug_by_path.
-        """
+    def _load_debug_file(self) -> None:
+        """Загружает debug.jsonl (детали авторазметки) с защитой от битых строк."""
         if not self._debug_file_loaded:
             self._debug_file_loaded = True
             debug_path = self.base_dir / DEBUG_FILENAME
             if debug_path.exists():
-                try:
-                    for line in debug_path.read_text(encoding="utf-8").splitlines():
-                        line = line.strip()
-                        if not line:
-                            continue
-                        record = json.loads(line)
-                        crop_path = record.get("crop")
-                        if not crop_path:
-                            continue
-                        self.debug_by_path[crop_path] = record
-                except Exception:
-                    pass
+                self._parse_debug_file(debug_path)
 
         for image_record in self.records.values():
             debug_record = self.debug_by_path.get(image_record.relative_path)
             if debug_record:
                 image_record.diverged = bool(debug_record.get("diverged", False))
 
-    def _load_status_cache(self):
-        """Загружает кэш статусов"""
+    def _parse_debug_file(self, debug_path: Path) -> None:
+        try:
+            lines = debug_path.read_text(encoding="utf-8").splitlines()
+        except OSError as e:
+            logger.warning("Не удалось прочитать %s: %s", debug_path, e)
+            return
+        for idx, line in enumerate(lines, start=1):
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                record = json.loads(stripped)
+            except json.JSONDecodeError as e:
+                logger.warning("Пропуск битой строки %d в %s: %s", idx, debug_path, e)
+                continue
+            crop_path = record.get("crop") if isinstance(record, dict) else None
+            if crop_path:
+                self.debug_by_path[crop_path] = record
+
+    def _load_status_cache(self) -> None:
+        """Загружает кэш статусов."""
         if not self.records:
             return
 
-        # Определяем путь к кэшу на основе первой директории
         first_rel_path = next(iter(self.records.values())).relative_path
         first_dir = Path(first_rel_path).parts[0] if first_rel_path else None
-
         if first_dir:
             self.cache_path = self.base_dir / first_dir / "status_cache.txt"
         else:
             self.cache_path = self.base_dir / "status_cache.txt"
 
-        if self.cache_path.exists():
-            try:
-                marked_images = self.cache_path.read_text(encoding="utf-8").splitlines()
-                for img_name in marked_images:
-                    img_name = img_name.strip()
-                    if img_name in self.records:
-                        self.records[img_name].is_marked = True
-            except Exception:
-                pass
+        if not self.cache_path.exists():
+            return
+        try:
+            marked_images = self.cache_path.read_text(encoding="utf-8").splitlines()
+            for img_name in marked_images:
+                img_name = img_name.strip()
+                if img_name in self.records:
+                    self.records[img_name].is_marked = True
+        except OSError as e:
+            logger.warning("Не удалось прочитать %s: %s", self.cache_path, e)
 
-    def update_annotation(self, img_name: str, new_text: str):
-        """Обновляет аннотацию для изображения"""
+    def update_annotation(self, img_name: str, new_text: str) -> None:
+        """Обновляет аннотацию для изображения."""
         if img_name in self.records:
             self.records[img_name].annotation = new_text
             self.records[img_name].is_marked = True
             self.modified_records.add(img_name)
+            self._dirty = True
 
-    def swap_crop_size(self, img_name: str):
+    def swap_crop_size(self, img_name: str) -> bool:
         """После поворота кропа на 90° меняет местами ширину и высоту в
-        записанном размере (если строка его несёт) — иначе сохранённый
-        rec.txt разойдётся с картинкой на диске."""
+        записанном размере (если строка его несёт). Возвращает True, если размер был изменён."""
         record = self.records.get(img_name)
         if record is None or record.crop_size is None:
-            return
+            return False
         width, height = record.crop_size
         record.crop_size = (height, width)
         self.modified_records.add(img_name)
+        self._dirty = True
+        return True
 
     def delete_record(self, img_name: str, create_backup: bool = True) -> bool:
-        """Удаляет запись об изображении"""
+        """Удаляет запись об изображении."""
         if img_name not in self.records:
             return False
 
         record = self.records[img_name]
 
-        # Создаем бэкап перед удалением
         if create_backup:
             self.backup_manager.create_backup(self.annotation_file, operation="delete")
 
-        # Удаляем файл
         try:
             os.remove(record.absolute_path)
         except OSError as e:
             st.error(t("file_delete_error", err=e))
             return False
 
-        # Удаляем из структур данных
         del self.records[img_name]
         self.modified_records.discard(img_name)
-
+        self._dirty = True
         return True
 
     def save_changes(self, create_backup: bool = True) -> Tuple[bool, str]:
-        """Сохраняет все изменения"""
-        if not self.modified_records and not self.records:
+        """Атомарно сохраняет все изменения (включая удаление последней записи)."""
+        if not self._dirty and not self.modified_records and not self.records:
             return True, ""
 
         try:
-            # Создаем бэкап перед сохранением
             if create_backup and self.annotation_file.exists():
                 backup_path = self.backup_manager.create_backup(
                     self.annotation_file, operation="save"
@@ -224,71 +220,65 @@ class AnnotationManager:
                 if backup_path:
                     st.info(t("backup_created", name=backup_path.name))
 
-            # Сохраняем файл аннотаций
-            lines = []
-            for record in self.records.values():
-                lines.append(
-                    format_line(record.relative_path, record.annotation, record.crop_size) + "\n"
-                )
+            lines = [
+                format_line(record.relative_path, record.annotation, record.crop_size) + "\n"
+                for record in self.records.values()
+            ]
+            _atomic_write_text(self.annotation_file, "".join(lines))
 
-            self.annotation_file.write_text("".join(lines), encoding="utf-8")
-
-            # Сохраняем кэш статусов
             if self.cache_path:
                 self.cache_path.parent.mkdir(parents=True, exist_ok=True)
                 marked_names = [name for name, rec in self.records.items() if rec.is_marked]
-                self.cache_path.write_text("\n".join(sorted(marked_names)) + "\n", encoding="utf-8")
+                content = ("\n".join(sorted(marked_names)) + "\n") if marked_names else ""
+                _atomic_write_text(self.cache_path, content)
 
             self.modified_records.clear()
+            self._dirty = False
             return True, t("changes_saved")
 
         except Exception as e:
             return False, t("save_error", err=e)
 
     def get_image_list(self, filter_type: str = "all") -> List[str]:
-        """Возвращает отфильтрованный список имен изображений"""
+        """Возвращает отфильтрованный список имен изображений."""
         if filter_type == "unmarked":
             return [name for name, rec in self.records.items() if not rec.is_marked]
-        elif filter_type == "marked":
+        if filter_type == "marked":
             return [name for name, rec in self.records.items() if rec.is_marked]
-        elif filter_type == "diverged":
+        if filter_type == "diverged":
             return [name for name, rec in self.records.items() if rec.diverged]
-        else:
-            return list(self.records.keys())
+        return list(self.records.keys())
 
 
 def save_as_handwritten(manager: AnnotationManager, img_name: str, annotation: str) -> bool:
-    """Сохраняет изображение как рукописный текст"""
+    """Сохраняет изображение как рукописный текст."""
     try:
         record = manager.records[img_name]
 
-        # Путь назначения. record.relative_path — сырая строка из rec.txt;
-        # ре-валидируем результат (resolve + вхождение в handwritten_root),
-        # чтобы ".."-сегменты / симлинк не увели copy2 за пределы каталога.
         handwritten_root = (manager.base_dir / "handwritten_images").resolve()
         dest_path = (handwritten_root / record.relative_path).resolve()
         if not dest_path.is_relative_to(handwritten_root):
-            st.error(t("handwritten_save_error", err="недопустимый путь назначения"))
+            st.error(t("handwritten_save_error", err=t("invalid_dest_path")))
             return False
         dest_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Копируем файл
         shutil.copy2(record.absolute_path, dest_path)
 
-        # Добавляем в handwritten.txt
         handwritten_txt = manager.base_dir / "handwritten.txt"
         rel_path = f"handwritten_images/{record.relative_path}".replace("\\", "/")
         new_line = format_line(rel_path, annotation, record.crop_size)
 
-        # Проверяем дубликаты — по точному совпадению строки (docs/architecture.md),
-        # а не по подстроке (короткая аннотация могла быть префиксом другой).
+        needs_leading_newline = False
         if handwritten_txt.exists():
-            existing = handwritten_txt.read_text(encoding="utf-8").splitlines()
-            if new_line in existing:
+            raw_content = handwritten_txt.read_text(encoding="utf-8")
+            if new_line in raw_content.splitlines():
                 st.info(t("handwritten_exists"))
                 return True
+            needs_leading_newline = bool(raw_content) and not raw_content.endswith("\n")
 
         with open(handwritten_txt, "a", encoding="utf-8") as f:
+            if needs_leading_newline:
+                f.write("\n")
             f.write(new_line + "\n")
 
         return True

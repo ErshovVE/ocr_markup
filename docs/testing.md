@@ -19,11 +19,11 @@ pytest
 pytest --cov=src --cov=backend --cov-report=term-missing
 ```
 
-Tests cover `src/` (models, backups, annotations), `backend/consensus.py`,
-`backend/pdf_extract.py`, `backend/models_status.py`, and `backend/pipeline.py`
-(pure logic only, no ML calls — the engine-call timeout, crop naming/resume
-scheme) and `backend/jobs.py` (`pipeline.run` is mocked out — no real ML calls
-are made). `backend/detector.py` and `backend/recognizers.py` aren't tested —
+Tests cover:
+- `frontend/tests/`: `src/` (`models`, `backup`, `annotations`, `image_ops`, `generation_view` handoff/`review.txt`) and the dataset scrapers (`scripts/scrape/commons.py`, `scripts/scrape/stroyinf.py`)
+- `backend/tests/`: `main.py` (API validation, `OCR_DATA_ROOT`, `alphabet_file`), `consensus.py`, `labels.py`, `text_layer_quality.py`, `pdf_extract.py`, `models_status.py`, `jobs.py` (with `pipeline.run` mocked), `pipeline.py` & `dataset_io.py` (engine timeout, multiline Surya drop, PDF routing, crop naming/resume), `degrade.py`, and the full VLM stack (`vlm_adapters.py`, `vlm_client.py`, `vlm_consensus.py`, `vlm_geometry.py`, `pipeline_vlm.py`, `scripts/vlm/models.ini` presets).
+
+`backend/detector.py`, `backend/recognizers.py`, and `backend/vlm_layout.py` aren't unit-tested —
 they lazily import heavy ML dependencies (PaddleOCR, SuryaOCR, pytesseract)
 only inside their methods and need real models/a system Tesseract, which
 doesn't fit unit tests (see `backend/README.md`). `backend/pdf_extract.py`

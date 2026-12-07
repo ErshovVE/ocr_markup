@@ -3,52 +3,50 @@
 from streamlit.components.v1 import html
 
 
-def register_hotkeys():
-    """Регистрирует горячие клавиши через HTML/JS компонент"""
+def register_hotkeys() -> None:
+    """Регистрирует горячие клавиши через HTML/JS компонент.
+
+    Ссылка на обработчик хранится на window.parent, а не на window iframe'а:
+    Streamlit пересоздаёт iframe на реранах, и хранение внутри iframe приводило
+    к накоплению старых слушателей на parent.document.
+    """
     hotkeys_html = """
     <script>
-    // Удаляем предыдущий обработчик если есть
-    if (window.hotkeyHandler) {
-        document.removeEventListener('keydown', window.hotkeyHandler);
-        window.parent.document.removeEventListener('keydown', window.hotkeyHandler);
+    try {
+        const parentWin = window.parent;
+        const parentDoc = parentWin.document;
+
+        if (parentWin.__ocrMarkupHotkeyHandler) {
+            parentDoc.removeEventListener('keydown', parentWin.__ocrMarkupHotkeyHandler);
+        }
+
+        parentWin.__ocrMarkupHotkeyHandler = function(e) {
+            if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) {
+                return;
+            }
+            if (e.key === 'ArrowLeft') {
+                e.preventDefault();
+                const buttons = parentDoc.querySelectorAll('button');
+                buttons.forEach(btn => {
+                    if (btn.textContent.includes('←') && !btn.disabled) {
+                        btn.click();
+                    }
+                });
+            } else if (e.key === 'ArrowRight') {
+                e.preventDefault();
+                const buttons = parentDoc.querySelectorAll('button');
+                buttons.forEach(btn => {
+                    if (btn.textContent.includes('→') && !btn.disabled) {
+                        btn.click();
+                    }
+                });
+            }
+        };
+
+        parentDoc.addEventListener('keydown', parentWin.__ocrMarkupHotkeyHandler);
+    } catch (err) {
+        // Игнорируем ограничения доступа к parent.document в sandbox-окружении
     }
-
-    window.hotkeyHandler = function(e) {
-        const parent = window.parent;
-
-        // Игнорируем если фокус в input/textarea
-        if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') {
-            return;
-        }
-
-        // Стрелка влево
-        if (e.key === 'ArrowLeft') {
-            e.preventDefault();
-            // Ищем кнопку навигации с символом ←
-            const buttons = parent.document.querySelectorAll('button');
-            buttons.forEach(btn => {
-                if (btn.textContent.includes('←') && !btn.disabled) {
-                    btn.click();
-                }
-            });
-        }
-        // Стрелка вправо
-        else if (e.key === 'ArrowRight') {
-            e.preventDefault();
-            // Ищем кнопку навигации с символом →
-            const buttons = parent.document.querySelectorAll('button');
-            buttons.forEach(btn => {
-                if (btn.textContent.includes('→') && !btn.disabled) {
-                    btn.click();
-                }
-            });
-        }
-    };
-
-    document.addEventListener('keydown', window.hotkeyHandler);
-    parent.document.addEventListener('keydown', window.hotkeyHandler);
-
-    console.log('Hotkeys registered: ← → arrows for image navigation');
     </script>
     """
     html(hotkeys_html, height=0)

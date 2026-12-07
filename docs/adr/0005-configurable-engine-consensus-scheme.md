@@ -20,7 +20,7 @@ Made `engines` (which recognizers run per line) and `min_agree` (how many
 must produce matching text to auto-accept) explicit request params on
 `POST /run`, threaded through `pipeline.run` → `_process_boxes`/`_process_pdf`
 → `consensus.vote()`. The frontend exposes four presets — 1 из 1, 1 из 2,
-2 из 2, 2 из 3 (`frontend/src/ui/generation_view.py::CONSENSUS_SCHEMES`) —
+2 из 2, 2 из 3 (`frontend/src/ui/generation_view.py::CONSENSUS_SCHEME_KEYS` / `_consensus_schemes()`) —
 mapping to `(engines_count, min_agree)` pairs; default (`2 из 3`) reproduces
 the old hardcoded behavior exactly.
 
@@ -53,4 +53,4 @@ the old hardcoded behavior exactly.
 - `debug.jsonl` records now vary in which engine keys are present per job — any future tooling reading it must not assume all 3 keys are always there (current `frontend/src/annotations.py` debug loader is already generic, no fixed-key assumption found)
 
 ### Risks
-- **Invalid engines/min_agree combos reaching the pipeline** — mitigated by `POST /run` validation in `backend/main.py` (non-empty subset of known engines, `1 <= min_agree <= len(engines)`), returns 400 before a job starts
+- **Invalid engines/min_agree combos reaching the pipeline** — mitigated by `POST /run` validation in `backend/main.py` (non-empty duplicate-free subset of known engines, `1 <= min_agree <= len(engines)`), returns 422 before a job starts

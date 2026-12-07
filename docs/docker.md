@@ -78,7 +78,7 @@ or the wrapper scripts (they also self-check `GET /models/status`):
 | Service | Profile | Port | What it does |
 |---|---|---|---|
 | `vlm-models` | `vlm-cpu`, `vlm-gpu` | — | one-shot init: downloads the GGUF files into the `vlm-models` volume (pinned HF commits, `scripts/vlm/fetch_models.py`) and patches PaddleOCR-VL's mmproj for `Spotting:` |
-| `llama-vlm` | `vlm-cpu` | 8080 | `llama-server --models-preset scripts/vlm/models.ini --models-max 1` |
+| `llama-vlm` | `vlm-cpu` | 8080 | `llama-server --models-preset /models.ini --models-max ${VLM_MODELS_MAX:-1} --host 0.0.0.0 --port 8080` |
 | `llama-vlm-gpu` | `vlm-gpu` | 8080 | the same on the CUDA build, network alias `llama-vlm` |
 
 - The `backend` service already gets `VLM_ENDPOINT=http://llama-vlm:8080`;
@@ -100,7 +100,7 @@ Frontend (build context — repo root):
 
 ```bash
 docker build -f frontend/Dockerfile -t ocr-markup-frontend .
-docker run --rm -p 8501:8501 -v "$(pwd)/data:/data" ocr-markup-frontend
+docker run --rm -p 127.0.0.1:8501:8501 -v "$(pwd)/data:/data" ocr-markup-frontend
 ```
 
 Backend (build context — repo root, not `backend/`, since the image uses the
@@ -108,7 +108,7 @@ absolute import `backend.main`):
 
 ```bash
 docker build -f backend/Dockerfile -t ocr-markup-backend .
-docker run --rm -p 8756:8756 -v "$(pwd)/data:/data" ocr-markup-backend
+docker run --rm -p 127.0.0.1:8756:8756 -e OCR_DATA_ROOT=/data -v "$(pwd)/data:/data" ocr-markup-backend
 ```
 
 ## Important

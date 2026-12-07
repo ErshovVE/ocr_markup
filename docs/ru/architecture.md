@@ -48,12 +48,12 @@ Backend (`backend/`) — FastAPI-спайк консенсуса OCR: см. `bac
 
 ## Формат данных
 
-### Файл разметки (`rec.txt` / загружаемый .txt)
+### Файл разметки (`rec.txt` / `review.txt` / загружаемый .txt)
 Табуляция-разделённый формат, одна строка на изображение:
 ```
 относительный_путь\tтекст_аннотации
 ```
-Опционально с размером кропа в пикселях в конце — `относительный_путь\tтекст_аннотации\tширина\tвысота` (вывод авторазметки с `append_crop_size=true` в `/run`, см. `backend/pipeline.py::_dataset_line`). При загрузке хвост `\t<int>\t<int>` отделяется от текста в `ImageRecord.crop_size` и записывается обратно при сохранении — только для строк, где он был; поворот картинки на 90° меняет ширину и высоту местами. `handwritten.txt` сохраняет его так же.
+Опционально с размером кропа в пикселях в конце — `относительный_путь\tтекст_аннотации\tширина\tвысота` (вывод авторазметки с `append_crop_size=true` в `/run`, см. `backend/dataset_io.py::dataset_line`). При загрузке хвост `\t<int>\t<int>` отделяется от текста в `ImageRecord.crop_size` и записывается обратно при сохранении — только для строк, где он был; поворот картинки на 90° меняет ширину и высоту местами. `handwritten.txt` сохраняет его так же. При переходе из авторазметки в ручной режим (`generation_view.py::_build_manager_from_output`) правки сохраняются в `output_dir/review.txt` (он грузится первым, а из `good.txt`/`needs_review.txt` добираются только отсутствующие кропы).
 Источник: `AnnotationManager.load_from_file` (`frontend/src/annotations.py`), `AnnotationManager.save_changes` (`frontend/src/annotations.py`).
 
 ### `status_cache.txt`
@@ -80,5 +80,5 @@ JSON с ключом `"backups"` — список объектов `{file, times
 ### Связка горячих клавиш с текстом кнопок (`frontend/src/hotkeys.py` ↔ `frontend/src/ui/editor_view.py`)
 JS-обработчик в `register_hotkeys` (`frontend/src/hotkeys.py`) находит кнопки навигации исключительно по буквальному совпадению символов `←`/`→` в `btn.textContent` — без использования `id`/`key`. Кнопки навигации создаются в `render_image_editor` (`frontend/src/ui/editor_view.py`, строки с `st.button("←", ...)` и `st.button("→", ...)`). Если текст этих кнопок изменится даже косметически (пробел, эмодзи), горячие клавиши молча перестанут работать — без каких-либо ошибок. Именно поэтому эти два символа остаются захардкоженными и не идут через `frontend/src/i18n.py` — они намеренно не зависят от языка интерфейса.
 
-### VLM-пайплайн переиспользует приваты `backend/pipeline.py` (`backend/pipeline_vlm.py`)
-`pipeline_vlm.py` импортирует `_resume_img_count`, `_crop_paths`, `_save_crop` и `MIN_CROP_PIX` напрямую из `backend/pipeline.py`, чтобы оба пути авторазметки писали одинаковые строки `good.txt` и делили одну резюмируемую нумерацию кропов в `crops/`. Если что-то из этого переедет или сменит сигнатуру в `pipeline.py` — VLM-путь сломается. Держите контракт путей кропов и записи строк идентичным между двумя модулями либо вынесите общие хелперы в отдельный модуль.
+### Общий ввод-вывод датасета (`backend/dataset_io.py`)
+`backend/pipeline.py` и `backend/pipeline_vlm.py` разделяют `DatasetWriter`, `crop_by_polygon`, `is_big_enough`, `list_input_files`, `load_rgb_image` и сквозную нумерацию кропов (`resume_img_count`/`crop_paths`/`save_crop`) через `backend/dataset_io.py`, поэтому оба пути авторазметки пишут одинаковые строки `good.txt`/`needs_review.txt`/`debug.jsonl` и делят единую нумерацию в `crops/`.

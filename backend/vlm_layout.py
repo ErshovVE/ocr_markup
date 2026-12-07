@@ -17,18 +17,20 @@ GLM-OCR (и опционально PaddleOCR-VL без pipeline) отдаёт т
 """
 
 import threading
-from typing import List, Optional
+from typing import Any, List, Optional
+
+import numpy as np
 
 from backend.vlm_geometry import Polygon
 
-_detector = None
+_detector: Optional[Any] = None
 # Детектор — один общий PaddleOCR-предиктор, не thread-safe. Сейчас VLM-путь
 # зовёт его последовательно (backend/pipeline_vlm.py), лок — страховка на случай
 # конкурентных вызовов: сериализует и ленивую инициализацию, и сам detect().
 _detector_lock = threading.Lock()
 
 
-def region_boxes(numpy_image) -> List[Polygon]:
+def region_boxes(numpy_image: np.ndarray) -> List[Polygon]:
     """Полигоны строк текста страницы через backend.detector.Detector
     (engine="paddle"). Детектор создаётся один раз на процесс."""
     global _detector
@@ -43,10 +45,12 @@ def region_boxes(numpy_image) -> List[Polygon]:
 def reset() -> None:
     """Сбрасывает кэш детектора (для тестов)."""
     global _detector
-    _detector = None
+    with _detector_lock:
+        _detector = None
 
 
-def set_detector(detector: Optional[object]) -> None:
+def set_detector(detector: Optional[Any]) -> None:
     """Подменяет детектор (для тестов/интеграции)."""
     global _detector
-    _detector = detector
+    with _detector_lock:
+        _detector = detector

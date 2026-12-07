@@ -35,7 +35,7 @@ No `venv` config and no lockfile in the repo — set up the environment manually
 | Command | Purpose |
 |---|---|
 | `cd frontend && streamlit run app.py --server.enableXsrfProtection=false` | Run the frontend in dev mode |
-| `uvicorn backend.main:app --reload` (from the repo root) | Run the backend in dev mode |
+| `uvicorn backend.main:app --host 127.0.0.1 --port 8756 --reload` (from the repo root) | Run the backend in dev mode |
 | `pytest` | Run all tests (`frontend/tests/` + `backend/tests/`, see `testpaths` in `pyproject.toml`) |
 | `pytest --cov=src --cov=backend --cov-report=term-missing` | Tests with coverage |
 | `ruff check .` | Linter (whole repo) |
@@ -45,7 +45,7 @@ No `venv` config and no lockfile in the repo — set up the environment manually
 | `docker compose --profile vlm-cpu up -d` / `--profile vlm-gpu` | llama.cpp server for `mode="vlm"`; or `./scripts/vlm/setup.sh --cpu\|--gpu\|--native` (`scripts/vlm/setup.ps1` on Windows) |
 | `python scripts/vlm/fetch_models.py <models_dir>` | Download the VLM GGUF models listed in `scripts/vlm/models.ini` |
 | `python -m backend.degrade --input <pdf\|dir> --out <dir> [--page-share 1] [--seed 0]` | Preview scan/print degradation of PDF pages (lossless WebP + `pages.jsonl`), see `backend/README.md` |
-| `python scripts/scrape/commons.py --out data/commons` | Scrape a document dataset from Wikimedia Commons |
+| `python scripts/scrape/commons.py --out data/commons --category "..."` | Scrape a document dataset from Wikimedia Commons (requires `--category` or `--search`) |
 | `python scripts/scrape/stroyinf.py --out data/stroyinf --limit 50` | Scrape standards PDFs from stroyinf (Soviet, year <= 1991) |
 | `python scripts/scrape/stroyinf.py --out data/stroyinf_modern --min-year 1992 --max-year 2100` | Same for modern standards (any year range) |
 | `pip-audit -r backend/requirements.txt` | Check dependencies for known vulnerabilities |
@@ -69,13 +69,13 @@ the app and click through the labeling flow.
 - User-facing UI strings go through `frontend/src/i18n.py::t()` (RU/EN) —
   new UI strings need a key in both languages, not a hardcoded literal. Code
   comments and docstrings stay Russian-language, per existing convention
-- No `frozen=True` on dataclasses — kept intentionally (see `docs/architecture.md`)
+- No `frozen=True` on dataclasses — kept intentionally (see `docs/adr/0004-no-typing-modernization.md`)
 
 ## Pre-PR checklist
 
 - [ ] `ruff check .` and `ruff format .` pass with no errors
 - [ ] `pytest` is green
-- [ ] If a data format changed (`rec.txt`, `status_cache.txt`, `handwritten.txt`,
+- [ ] If a data format changed (`rec.txt`, `review.txt`, `status_cache.txt`, `handwritten.txt`,
       `.backups/metadata.json`, `good.txt`/`needs_review.txt`) — `docs/architecture.md`
       and/or `docs/CODEMAPS/data.md` is updated
 - [ ] If `backend/main.py` routes changed — `backend/README.md` and/or

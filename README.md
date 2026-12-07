@@ -69,7 +69,7 @@ cd frontend && streamlit run app.py --server.enableXsrfProtection=false
 
 # Backend (from repo root — uses absolute backend.* imports)
 pip install uv && uv pip install -r backend/requirements.txt --override backend/overrides.txt  # uv: see backend/overrides.txt
-uvicorn backend.main:app --reload
+uvicorn backend.main:app --host 127.0.0.1 --port 8756 --reload
 ```
 The backend additionally needs a system Tesseract install with the `rus`/`eng` language packs (`tesseract --list-langs`). PaddleOCR/SuryaOCR models download automatically on first use.
 
@@ -81,7 +81,7 @@ cd frontend
 pip install -r requirements-build.txt
 python build_exe.py
 ```
-This wraps the raw command documented in `frontend/pyinst_command.txt` (bundles `app.py` via `wrapper.py`; produces a native executable for the host OS, `.exe` on Windows).
+This builds a standalone native executable for the host OS (`.exe` on Windows) via `frontend/build_exe.py` (bundles `app.py` and `src/` via `wrapper.py`).
 
 ## Project structure
 
@@ -91,12 +91,14 @@ frontend/            Streamlit labeling app
   src/                   models, backup, annotations, image ops, hotkeys, i18n, ui/
   tests/
 backend/              FastAPI OCR-consensus service
-  main.py, jobs.py, pipeline.py, detector.py, recognizers.py, consensus.py, ...
+  main.py, jobs.py, pipeline.py, dataset_io.py, detector.py, recognizers.py, consensus.py, ...
   pipeline_vlm.py, vlm_client.py, vlm_adapters.py, vlm_consensus.py, vlm_layout.py, vlm_geometry.py   (VLM mode)
   tests/
-scripts/vlm/          models.ini (llama.cpp presets), fetch_models.py, setup.sh / setup.ps1
-docs/                 architecture, Docker, testing, runbook — see below
-  ru/                   Russian translations of everything under docs/, backend/README.md, and this README
+scripts/
+  vlm/                  models.ini (llama.cpp presets), fetch_models.py, setup.sh / setup.ps1
+  scrape/               commons.py, stroyinf.py, _common.py (dataset scrapers)
+docs/                 architecture, Docker, testing, runbook, ADRs, codemaps — see below
+  ru/                   Russian translations of top-level docs/ pages, backend/README.md, and this README (CODEMAPS/ and adr/ are EN-only)
 ```
 
 `predict.py`/`predict.ipynb` (an offline data-generation script referenced in `backend/README.md`'s crop-naming scheme) are not part of this repository — deliberately gitignored, since they pull in a heavier, unlisted dependency set and hardcode local model paths.
@@ -110,8 +112,11 @@ docs/                 architecture, Docker, testing, runbook — see below
 | [`docs/docker.md`](docs/docker.md) | Docker Compose setup, volumes, VLM compose profiles, individual `docker build`/`run` |
 | [`docs/testing.md`](docs/testing.md) | What's unit-tested vs. not, and why; lint config |
 | [`docs/RUNBOOK.md`](docs/RUNBOOK.md) | Deploy/redeploy procedure, health checks, common issues, rollback |
+| [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) | Dev setup, commands, code style, pre-PR checklist |
+| [`docs/CODEMAPS/architecture.md`](docs/CODEMAPS/architecture.md) | Concise codemaps (`architecture`, `backend`, `frontend`, `data`, `dependencies`) |
+| [`docs/adr/README.md`](docs/adr/README.md) | Architecture Decision Records (ADR-0001..0006) |
 
-Each doc above has a Russian translation under `docs/ru/` (same filename), linked from the top of the English version.
+Each top-level doc above (except `CODEMAPS/` and `adr/`) has a Russian translation under `docs/ru/` (`backend/README.md` → `docs/ru/backend-README.md`), linked from the top of the English version.
 
 ## Development
 

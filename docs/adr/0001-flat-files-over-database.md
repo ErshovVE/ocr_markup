@@ -34,7 +34,7 @@ Persist all state as flat files on disk: `rec.txt`/`status_cache.txt`/`handwritt
 ### Negative
 - No transactional guarantees — a crash mid-write can leave a file in an inconsistent state
 - No schema enforcement — malformed rows are silently skipped or mis-parsed rather than rejected
-- Formats are coupled by convention, not by a shared schema — see `docs/architecture.md` "Известные хрупкие места" for the coupling risks this creates
+- Formats are coupled by convention, not by a shared schema — see `docs/architecture.md` "Known fragile couplings" for the coupling risks this creates
 
 ### Risks
 - **Multi-user or concurrent-write scenario would break this model** — mitigated by keeping the tool explicitly single-user/local; if that ever changes, this decision should be revisited (see ADR-0002 for the related no-auth decision)

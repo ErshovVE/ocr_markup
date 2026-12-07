@@ -19,7 +19,7 @@ runbook покрывает только то, что реально сущест
 cd frontend && streamlit run app.py --server.enableXsrfProtection=false
 
 # Backend (из корня репозитория — абсолютные импорты backend.*)
-uvicorn backend.main:app --reload
+uvicorn backend.main:app --host 127.0.0.1 --port 8756 --reload
 ```
 Важно: рабочие директории в UI вводятся как `/data/...` — это конвенция
 Docker-монтирования (см. ниже), при нативном запуске такого пути не
@@ -72,12 +72,12 @@ Backend не имеет отдельного `/health`, но `GET /models/status
 ```bash
 curl http://127.0.0.1:8756/models/status
 ```
-Ответ: `{"paddle": {...}, "surya": {...}, "tesseract": {...}}`, каждое —
+Ответ: `{"paddle": {...}, "surya": {...}, "paddle_detector": {...}, "surya_detector": {...}, "tesseract": {...}}`, каждое —
 `{"status": "not_checked"|"checking"|"ready"|"error", "detail": ...}`.
 Кроме того, в ответе есть по ключу `vlm_<id>` на каждый VLM-движок
 (`vlm_paddleocr_vl`, `vlm_glm_ocr`, `vlm_hunyuan_ocr`, `vlm_dots_ocr`,
 `vlm_unlimited_ocr`) — пинг `/v1/models` этого движка, кэшируется на несколько секунд.
-Frontend опрашивает этот же эндпоинт в `generation_view.py::_render_model_status`.
+Frontend запрашивает и кэширует этот эндпоинт в `generation_view.py::_render_model_status` (обновляется по кнопке).
 
 Job-статус конкретного запуска: `GET /status/{job_id}` →
 `{"status": "running"|"done"|"error"|"cancelled", "error": ..., "error_count": ...,
@@ -109,7 +109,7 @@ Job-статус конкретного запуска: `GET /status/{job_id}` �
 | `POST /run` с `degrade_page_share > 0` отвечает 422 с упоминанием augraphy | В окружении backend не установлена `augraphy` (набор эффектов собирается при проверке запроса) | Переустановить `backend/requirements.txt` / пересобрать образ backend; проверить `python -c "import augraphy"` |
 | В `/status` ошибки «Порча страницы не удалась …» или в логах `libpng error: bad adaptive filter value` | Внутренний сбой Augraphy/numba на одной странице; сообщение libpng — BleedThrough читает страницу из общего `augraphy_cache/`, пока другой процесс её перезаписывает | Ничего не теряется: страница режется с чистого рендера. Если так на каждой странице — убрать сбойный эффект через `degrade_effects` |
 | В рабочей папке появилась `augraphy_cache/` | Augraphy держит там до 30 последних страниц для BleedThrough («оборот» листа) | Ожидаемо, размер ограничен, папка в `.gitignore`; между прогонами можно удалить |
-| `POST /run` принимает произвольный путь и перезаписывает файлы там | Осознанное отсутствие валидации путей — локальный однопользовательский спайк без аутентификации | Не запускать backend на общей/многопользовательской машине как есть (см. `backend/README.md`) |
+| `POST /run` принимает произвольный путь и перезаписывает файлы там | Ограничение путей опционально: активно при заданном `OCR_DATA_ROOT` (в Docker Compose задаётся `OCR_DATA_ROOT=/data`), отключено по умолчанию при нативном запуске | Задайте `OCR_DATA_ROOT` или запускайте через Docker Compose; не открывайте backend без аутентификации на общей/многопользовательской машине (см. `backend/README.md`) |
 
 ## Откат
 

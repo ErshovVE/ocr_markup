@@ -18,8 +18,9 @@
 
 import logging
 import re
-from typing import List, Tuple
+from typing import Any, List, Tuple
 
+from backend.config import VLM_ENGINE_META
 from backend.vlm_geometry import Polygon, rect_polygon
 
 logger = logging.getLogger(__name__)
@@ -79,19 +80,23 @@ _LATEX_RE = re.compile(
 
 _FENCE_OPEN_RE = re.compile(r"^```[a-zA-Z]*\n?")
 _FENCE_CLOSE_RE = re.compile(r"\n?```$")
-_WS_RE = re.compile(r"[ \t]+")
+_WS_RE = re.compile(r"[ \t\r\n]+")
 
 
-def postprocess_text(text: str) -> str:
-    """Снимает ```-обрамление, заменяет частые LaTeX-макросы на Unicode,
-    схлопывает пробелы. Пустой/None → ``""``."""
-    if not text:
-        return ""
+def _strip_fences_and_latex(text: str) -> str:
     cleaned = text.strip()
     cleaned = _FENCE_OPEN_RE.sub("", cleaned)
     cleaned = _FENCE_CLOSE_RE.sub("", cleaned)
     cleaned = cleaned.strip()
-    cleaned = _LATEX_RE.sub(lambda m: _LATEX_UNICODE[m.group(0)], cleaned)
+    return _LATEX_RE.sub(lambda m: _LATEX_UNICODE[m.group(0)], cleaned)
+
+
+def postprocess_text(text: str) -> str:
+    """Снимает ```-обрамление, заменяет частые LaTeX-макросы на Unicode,
+    схлопывает пробелы и переводы строк. Пустой/None → ``""``."""
+    if not text:
+        return ""
+    cleaned = _strip_fences_and_latex(text)
     cleaned = _WS_RE.sub(" ", cleaned)
     return cleaned.strip()
 
@@ -176,18 +181,25 @@ def parse_hunyuan_spotting(
 def parse_region_text(raw: str) -> List[str]:
     """Ответ layout-движка (GLM-OCR, dots.ocr, Unlimited-OCR) на одну строку-кроп —
     только текст, без боксов (их даёт backend/vlm_layout.py): список непустых строк."""
-    cleaned = postprocess_text(raw)
-    return [line.strip() for line in cleaned.splitlines() if line.strip()]
+    if not raw:
+        return []
+    cleaned = _strip_fences_and_latex(raw)
+    lines = [_WS_RE.sub(" ", line).strip() for line in cleaned.splitlines()]
+    return [line for line in lines if line]
 
 
 _NATIVE_PARSERS = {
     "paddleocr_vl": parse_paddleocr_vl_spotting,
     "hunyuan_ocr": parse_hunyuan_spotting,
 }
-_LAYOUT_ENGINES = ("glm_ocr", "dots_ocr", "unlimited_ocr")
+_LAYOUT_ENGINES = tuple(
+    engine_id
+    for engine_id, meta in VLM_ENGINE_META.items()
+    if meta.get("box_strategy") == "layout"
+)
 
 
-def parse(engine_id: str, raw: str, image_w: int = 0, image_h: int = 0):
+def parse(engine_id: str, raw: str, image_w: int = 0, image_h: int = 0) -> List[Any]:
     """Диспетчер: сырой ответ движка → [(полигон, текст)] для native-движков;
     для layout-движков — [str] (см. parse_region_text).
 

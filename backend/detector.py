@@ -1,5 +1,8 @@
 import logging
-from typing import List, Tuple
+import threading
+from typing import Any, List, Tuple
+
+from backend.config import resolve_tesseract
 
 DETECTOR_ENGINES = ("paddle", "surya", "tesseract")
 DEFAULT_DETECTOR_ENGINE = "paddle"
@@ -8,28 +11,33 @@ logger = logging.getLogger(__name__)
 
 
 class _Engines:
-    """Ленивый холдер тяжёлых моделей детекции (Paddle, Surya)"""
+    """Ленивый потокобезопасный холдер тяжёлых моделей детекции (Paddle, Surya)"""
 
     _paddle = None
     _surya = None
+    _lock = threading.Lock()
 
     @classmethod
-    def paddle(cls):
+    def paddle(cls) -> Any:
         if cls._paddle is None:
-            from paddleocr import TextDetection
+            with cls._lock:
+                if cls._paddle is None:
+                    from paddleocr import TextDetection
 
-            # enable_mkldnn=False: с oneDNN включённым PP-OCRv6_medium_det
-            # падает с "ConvertPirAttribute2RuntimeAttribute not support"
-            # на этой сборке paddlepaddle
-            cls._paddle = TextDetection(enable_mkldnn=False)
+                    # enable_mkldnn=False: с oneDNN включённым PP-OCRv6_medium_det
+                    # падает с "ConvertPirAttribute2RuntimeAttribute not support"
+                    # на этой сборке paddlepaddle
+                    cls._paddle = TextDetection(enable_mkldnn=False)
         return cls._paddle
 
     @classmethod
-    def surya(cls):
+    def surya(cls) -> Any:
         if cls._surya is None:
-            from surya.detection import DetectionPredictor
+            with cls._lock:
+                if cls._surya is None:
+                    from surya.detection import DetectionPredictor
 
-            cls._surya = DetectionPredictor()
+                    cls._surya = DetectionPredictor()
         return cls._surya
 
 
@@ -63,11 +71,14 @@ def _detect_surya(pil_image) -> List[List[Tuple[int, int]]]:
         return []
 
 
-def _detect_tesseract(numpy_image, lang: str) -> List[List[Tuple[int, int]]]:
+def _detect_tesseract(numpy_image: Any, lang: str) -> List[List[Tuple[int, int]]]:
     try:
         import pytesseract
         from pytesseract import Output
 
+        cmd = resolve_tesseract()
+        if cmd:
+            pytesseract.pytesseract.tesseract_cmd = cmd
         data = pytesseract.image_to_data(numpy_image, lang=lang, output_type=Output.DICT)
         lines = {}
         for i, word in enumerate(data["text"]):

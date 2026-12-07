@@ -14,21 +14,37 @@ most_common), но без фолбэка "лучший по score" — при п
 """
 
 from collections import Counter
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from backend.vlm_adapters import postprocess_text
-from backend.vlm_geometry import iou, polygon_bbox, rect_polygon
+from backend.vlm_geometry import iou, polygon_bbox
 
 __all__ = [
     "iou",
     "polygon_bbox",
-    "rect_polygon",
     "group_by_iou",
     "resolve",
 ]
 
 # per_engine: {engine_id: [(polygon, text), ...]}
 PerEngineLines = Dict[str, List[Tuple[list, str]]]
+
+
+def _pop_best_match(
+    anchor_poly: list, candidates: List[Tuple[list, str]], iou_threshold: float
+) -> Optional[str]:
+    """Находит и извлекает лучший по IoU (>= iou_threshold) бокс из candidates."""
+    best_idx: Optional[int] = None
+    best_iou = iou_threshold
+    for idx, (other_poly, _) in enumerate(candidates):
+        value = iou(anchor_poly, other_poly)
+        if value >= best_iou:
+            best_iou = value
+            best_idx = idx
+    if best_idx is None:
+        return None
+    _, matched_text = candidates.pop(best_idx)
+    return matched_text
 
 
 def group_by_iou(per_engine: PerEngineLines, iou_threshold: float) -> List[Dict]:
@@ -51,16 +67,9 @@ def group_by_iou(per_engine: PerEngineLines, iou_threshold: float) -> List[Dict]
             for other in engine_order:
                 if other == anchor:
                     continue
-                best_idx = None
-                best_iou = iou_threshold
-                for idx, (other_poly, _) in enumerate(remaining[other]):
-                    value = iou(anchor_poly, other_poly)
-                    if value >= best_iou:
-                        best_iou = value
-                        best_idx = idx
-                if best_idx is not None:
-                    _, matched_text = remaining[other].pop(best_idx)
-                    texts[other] = matched_text
+                matched = _pop_best_match(anchor_poly, remaining[other], iou_threshold)
+                if matched is not None:
+                    texts[other] = matched
             groups.append({"poly": anchor_poly, "texts": texts})
         remaining[anchor] = []
 
