@@ -5,12 +5,23 @@ from backend.pipeline import _finalize_line
 
 
 def test_normalize_label_maps_typographic_variants():
-    assert normalize_label("„Нормы” – “x” ‘y’ don’t") == '"Нормы" — "x" \'y\' don\'t'
+    assert normalize_label("„Нормы” – “x” ‘y’ don’t 5−3 a\u2011b") == '"Нормы" — "x" \'y\' don\'t 5-3 a-b'
 
 
 def test_normalize_label_keeps_dictionary_symbols():
     text = "«ёлочки» — длинное - дефис \"прямые\" 'апостроф'"
     assert normalize_label(text) == text
+
+
+def test_normalize_label_georgian_mtavruli_preserves_en_case():
+    # Мтаврули U+1C90..U+1CB0 -> Мхедрули U+10D0..U+10F0, английский регистр сохраняется
+    assert normalize_label("ᲡᲐᲥᲐᲠᲗᲕᲔᲚᲝ NATO") == "საქართველო NATO"
+
+
+def test_normalize_label_serbian_nfc_eth_digraphs_and_nbsp():
+    # NFD c+U+030C -> č, исландская Ð -> Đ, лигатуры диграфов Ǆ/ǅ/ǆ Ǉ/ǈ/ǉ Ǌ/ǋ/ǌ, NBSP -> пробел
+    raw = "c\u030c\u00a0\u00d0 \u01c4 \u01c5 \u01c6 \u01c7 \u01c8 \u01c9 \u01ca \u01cb \u01cc"
+    assert normalize_label(raw) == "č Đ DŽ Dž dž LJ Lj lj NJ Nj nj"
 
 
 def test_load_alphabet_one_symbol_per_line(tmp_path):

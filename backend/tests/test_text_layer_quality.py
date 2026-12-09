@@ -21,6 +21,18 @@ def test_homoglyph_rule_only_for_cyrillic_text():
     assert tlq.text_quality(["Please", "copy", "the", "page", "don't", "für"]) == 1.0
 
 
+def test_georgian_and_serbian_text_layers_are_usable():
+    ka_page = ["საქართველოს", "ტექნიკური", "უნივერსიტეტი", "ᲡᲐᲥᲐᲠᲗᲕᲔᲚᲝ", "2026", "NATO"]
+    sr_cyr_page = ["Република", "Србија", "српски", "први", "Ђурђевдан", "Љубљана", "Његош", "Ћирилица", "Џеп"]
+    sr_lat_page = ["Član", "građana", "Škola", "Život", "Ćirilica", "Đakovo", "Beograd", "2026."]
+    assert tlq.page_is_usable(ka_page)
+    assert tlq.text_quality(ka_page) == 1.0
+    assert tlq.page_is_usable(sr_cyr_page)
+    assert tlq.text_quality(sr_cyr_page) == 1.0
+    assert tlq.page_is_usable(sr_lat_page)
+    assert tlq.text_quality(sr_lat_page) == 1.0
+
+
 def test_text_quality():
     assert tlq.text_quality(["Изменение", "BATCH"]) == 9 / 14
     assert tlq.text_quality([]) == 0.0

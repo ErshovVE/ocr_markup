@@ -15,26 +15,32 @@ import re
 import statistics
 from typing import Any, Dict, List, Optional
 
-CYR = "а-яёА-ЯЁ"
-LAT = "A-Za-zÀ-ÖØ-öø-ÿ"
+CYR = "а-яёА-ЯЁЂЈЉЊЋЏђјљњћџ"
+LAT = "A-Za-zÀ-ÖØ-öø-ÿČčĆćĐđŠšŽž"
+GEO = "\u10d0-\u10f0\u1c90-\u1cb0"
 VOWELS = set("аеёиоуыэюяАЕЁИОУЫЭЮЯ")
+# В сербском есть слоговой «р» без обычных гласных («српски», «први», «црква», «смрт»),
+# но на русском мусоре («ЖЩРТСК») заглавные бессмысленные наборы всё ещё должны отсекаться.
+_SYLLABIC_R = re.compile(r"(?i)[а-яђјљњћџ]р[а-яђјљњћџ]")
 # Латинские буквы, неотличимые от кириллических (проверяются только на
 # страницах с преобладанием кириллицы — в английском тексте это обычные слова).
 HOMOGLYPHS = set("ABCEHKMOPTXaceopxy")
 _UNIT = r"[а-яё]{1,4}\d?"  # единицы измерения: мм, см2, кгс/см2, т/ч
 _CLEAN_WORD = re.compile(
-    rf"^([{CYR}]+(-[{CYR}]+)*"  # слова, в т.ч. через дефис
+    rf"^([{CYR}]+(-[{CYR}]+)*"  # кириллица (ru + sr), в т.ч. через дефис
     rf"|{_UNIT}(/{_UNIT})+|[а-яё]{{1,3}}\d"  # единицы измерения
     rf"|[а-яё]{{1,4}}(\.[а-яё]{{1,4}})+"  # сокращения: т.п, т.е
-    rf"|[{LAT}]+('[{LAT}]+)?(-[{LAT}]+)*"  # латиница
+    rf"|[{LAT}]+('[{LAT}]+)?(-[{LAT}]+)*"  # латиница (en + sr_lat)
+    rf"|[{GEO}]+(-[{GEO}]+)*"  # грузинский (мхедрули + мтаврули)
     r"|\d+([.,:/-]\d+)*|[IVXL]+)$"  # числа, номера пунктов, римские цифры
 )
-_PUNCT = "«»„“”\"'()[]{}.,;:!?—–-№%°*+=<>/©"
+_PUNCT = "«»„“”\"'()[]{}.,;:!?—–-№%°*+=<>/©€₾"
 # pdfium отдаёт мягкий перенос («стан\x02дартизации») как \x02, U+FFFE или U+00AD
 SOFT_HYPHENS = "\x02\ufffe\u00ad"
 _STRIP_SOFT_HYPHENS = str.maketrans("", "", SOFT_HYPHENS)
 _CYR_LETTER = re.compile(rf"[{CYR}]")
 _LAT_LETTER = re.compile(rf"[{LAT}]")
+_GEO_LETTER = re.compile(rf"[{GEO}]")
 MAX_ACRONYM_LEN = 5  # заглавные без гласных до этой длины — аббревиатуры (СССР, ГКНТ)
 # Столько одиночных букв подряд — текст вразрядку («Н е г а т и в н ы е») или
 # обрывки из пятен/печатей: слой разбил строку на буквы, подпись к кропу негодная.
@@ -57,7 +63,8 @@ def word_ok(word: str, cyrillic_text: bool = True) -> bool:
     acronym = core.isupper() and len(core) <= MAX_ACRONYM_LEN
     if re.fullmatch(rf"[{CYR}]+", core) and len(core) >= 4 and not acronym:
         if not VOWELS & set(core):
-            return False
+            if not (not core.isupper() and _SYLLABIC_R.search(core)):
+                return False
     if cyrillic_text and _LAT_LETTER.search(core):
         # Посреди русского текста латиница — почти всегда ошибка OCR: слово из
         # «кириллических» латинских букв ("BATCH"), строчные обрывки ("oma",
@@ -87,7 +94,8 @@ def spaced_letter_mask(words: List[str]) -> List[bool]:
 
 def is_cyrillic_text(words: List[str]) -> bool:
     text = "".join(words)
-    return len(_CYR_LETTER.findall(text)) > len(_LAT_LETTER.findall(text))
+    cyr = len(_CYR_LETTER.findall(text))
+    return cyr > len(_LAT_LETTER.findall(text)) and cyr > len(_GEO_LETTER.findall(text))
 
 
 def text_quality(words: List[str]) -> float:

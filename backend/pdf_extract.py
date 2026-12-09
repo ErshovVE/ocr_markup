@@ -160,9 +160,17 @@ def _char_style(textpage: pdfium.PdfTextPage, index: int) -> TextStyle:
     pdfium.raw.FPDFText_GetFontInfo(textpage.raw, index, buffer, size, ctypes.byref(flags))
     name = _SUBSET_PREFIX.sub("", buffer.value.decode("utf-8", "replace"))
     weight = pdfium.raw.FPDFText_GetFontWeight(textpage.raw, index)
+    font_size = round(pdfium.raw.FPDFText_GetFontSize(textpage.raw, index), 2)
+    if font_size <= 2.0:
+        # Часть PDF задаёт Tf=1.0 и масштабирует текст через CTM; если фактическая
+        # высота рамки символа в pt заметно больше, берём её как оценку кегля.
+        char_box = textpage.get_charbox(index, loose=True)
+        box_h = round(abs(char_box[3] - char_box[1]), 2)
+        if box_h > 4.0:
+            font_size = box_h
     return TextStyle(
         font_name=name,
-        font_size=round(pdfium.raw.FPDFText_GetFontSize(textpage.raw, index), 2),
+        font_size=font_size,
         bold=bool(_BOLD_NAME.search(name))
         or weight >= 600
         or bool(flags.value & _FONT_FLAG_FORCE_BOLD),
