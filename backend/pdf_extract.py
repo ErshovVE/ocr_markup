@@ -36,7 +36,10 @@ _FONT_FLAG_FORCE_BOLD = 1 << 18
 # Жирность по имени: FPDFText_GetFontWeight на PDF из LibreOffice всегда 400
 # даже для LiberationSans-Bold, так что имя — основной источник.
 _BOLD_NAME = re.compile(r"bold|black|heavy|semibold|demi", re.IGNORECASE)
-_ITALIC_NAME = re.compile(r"italic|oblique", re.IGNORECASE)
+_ITALIC_NAME = re.compile(
+    r"italic|oblique|(?:[-_]|bold|black|heavy|semibold|demi|light|medium|regular)it\b",
+    re.IGNORECASE,
+)
 _SUBSET_PREFIX = re.compile(r"^[A-Z]{6}\+")
 
 
