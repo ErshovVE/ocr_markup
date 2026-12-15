@@ -5,18 +5,21 @@
 нумерацию кропов и загрузку изображений.
 """
 
+from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
 import contextlib
 import json
 import logging
 import os
 import re
-from typing import Callable, FrozenSet, List, Optional, Tuple
+from typing import Callable, Deque, FrozenSet, List, Optional, Tuple
 
 import numpy as np
 from PIL import Image
 
 from backend.config import (
     CROP_FILENAME_DIGITS,
+    CROP_SAVE_WORKERS,
     CROPS_PER_FOLDER,
     IMAGE_EXTENSIONS,
     PDF_EXTENSIONS,
@@ -180,12 +183,14 @@ class DatasetWriter:
         normalize_labels: bool = False,
         alphabet: Optional[FrozenSet[str]] = None,
         enable_degrade_log: bool = False,
+        crop_save_workers: int = CROP_SAVE_WORKERS,
     ) -> None:
         self.output_dir = output_dir
         self.append_crop_size = append_crop_size
         self.normalize_labels = normalize_labels
         self.alphabet = alphabet
         self.enable_degrade_log = enable_degrade_log
+        self.crop_save_workers = max(1, int(crop_save_workers))
         self.good_count = 0
         self.review_count = 0
         self._img_count = resume_img_count(output_dir)
@@ -194,6 +199,9 @@ class DatasetWriter:
         self._review_file = None
         self._debug_file = None
         self._degrade_file = None
+        self._pool: Optional[ThreadPoolExecutor] = None
+        self._pending: Deque[Future] = deque()
+        self._max_pending = self.crop_save_workers * 8
 
     def __enter__(self) -> "DatasetWriter":
         os.makedirs(self.output_dir, exist_ok=True)
@@ -210,10 +218,40 @@ class DatasetWriter:
             self._degrade_file = self._stack.enter_context(
                 open(os.path.join(self.output_dir, "degrade.jsonl"), "w", encoding="utf-8")
             )
+        if self.crop_save_workers > 1:
+            self._pool = ThreadPoolExecutor(
+                max_workers=self.crop_save_workers, thread_name_prefix="crop-save"
+            )
         return self
 
+    def flush_crops(self) -> None:
+        """Дожидается завершения всех отложенных записей кропов и пробрасывает первую ошибку."""
+        first_error: Optional[BaseException] = None
+        while self._pending:
+            fut = self._pending.popleft()
+            try:
+                fut.result()
+            except BaseException as exc:
+                if first_error is None:
+                    first_error = exc
+        if first_error is not None:
+            raise first_error
+
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
-        self._stack.close()
+        flush_error: Optional[BaseException] = None
+        try:
+            if self._pool is not None:
+                try:
+                    self.flush_crops()
+                except BaseException as exc:
+                    flush_error = exc
+                finally:
+                    self._pool.shutdown(wait=True)
+                    self._pool = None
+        finally:
+            self._stack.close()
+        if flush_error is not None and exc_type is None:
+            raise flush_error
 
     def allocate_crop_path(self) -> Tuple[str, str]:
         paths = crop_paths(self._img_count, self.output_dir)
@@ -255,7 +293,14 @@ class DatasetWriter:
         """Выделяет путь кропа, сохраняет WebP, пишет TSV/debug и уведомляет on_line_done.
         Возвращает (crop_relative, итоговый bucket)."""
         crop_relative, crop_absolute = self.allocate_crop_path()
-        save_crop(img_crop, crop_absolute)
+        if self._pool is not None:
+            # Backpressure: ограничиваем число кропов в очереди, чтобы не раздувать RAM.
+            while len(self._pending) >= self._max_pending:
+                self._pending.popleft().result()
+            # copy() отвязывает кроп от буфера целой страницы (12+ МБ), позволяя GC сразу освободить её.
+            self._pending.append(self._pool.submit(save_crop, img_crop.copy(), crop_absolute))
+        else:
+            save_crop(img_crop, crop_absolute)
         final_bucket = self.write_line(bucket, crop_relative, text, img_crop)
         if on_line_done:
             on_line_done(final_bucket, diverged)

@@ -36,6 +36,10 @@ RECOGNITION_BATCH_SIZE = 16
 # (0/, 1/, 2/, ...), а не непрозрачный uuid4 на каждый кроп.
 CROPS_PER_FOLDER = 10000
 CROP_FILENAME_DIGITS = len(str(CROPS_PER_FOLDER))
+# Число потоков для кодирования и записи кропов WebP (libwebp в Pillow отпускает GIL).
+# 1 — синхронная запись в вызывающем потоке; >1 — ThreadPoolExecutor внутри DatasetWriter
+# с ограниченной очередью (backpressure), чтобы не раздувать RAM.
+CROP_SAVE_WORKERS = max(1, min(4, os.cpu_count() or 1))
 
 # ── VLM-режим авторазметки (отдельный путь, см. backend/pipeline_vlm.py) ──
 # Все модели обслуживает ОДИН llama.cpp llama-server в router-режиме

@@ -107,3 +107,41 @@ def test_dataset_line_appends_width_then_height():
     crop = np.zeros((32, 120, 3), dtype=np.uint8)
     line = _dataset_line("crops/0/a.webp", "текст", crop, True)
     assert line == "crops/0/a.webp\tтекст\t120\t32\n"
+
+
+def test_dataset_writer_thread_pool_writes_all_crops_in_order(tmp_path):
+    from backend.dataset_io import DatasetWriter
+
+    rng = np.random.default_rng(123)
+    crops = [rng.integers(0, 256, (16, 48, 3), dtype=np.uint8) for _ in range(40)]
+
+    with DatasetWriter(str(tmp_path), append_crop_size=True, crop_save_workers=4) as writer:
+        for i, crop in enumerate(crops):
+            writer.save_line(crop, "good", f"line_{i}")
+
+    lines = (tmp_path / "good.txt").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 40
+    for i, line in enumerate(lines):
+        rel, text, w, h = line.split("\t")
+        assert text == f"line_{i}"
+        assert (w, h) == ("48", "16")
+        img_path = tmp_path / rel
+        assert img_path.exists()
+        assert (np.array(Image.open(img_path).convert("RGB")) == crops[i]).all()
+
+
+def test_dataset_writer_thread_pool_propagates_save_error(tmp_path, monkeypatch):
+    import pytest
+
+    from backend import dataset_io
+    from backend.dataset_io import DatasetWriter
+
+    def _boom(_crop, _path):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(dataset_io, "save_crop", _boom)
+    crop = np.zeros((16, 32, 3), dtype=np.uint8)
+
+    with pytest.raises(OSError, match="disk full"):
+        with DatasetWriter(str(tmp_path), crop_save_workers=2) as writer:
+            writer.save_line(crop, "good", "hello")
