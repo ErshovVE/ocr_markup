@@ -298,3 +298,61 @@ def test_extract_page_text_boxes_matches_lines_with_same_seed(styled_page):
     boxes = pdf_extract.extract_page_text_boxes(styled_page, 600, 400, rng=random.Random(7))
 
     assert boxes == [(line.box, line.text) for line in lines]
+
+
+def _build_multi_object_page(items: List[Tuple[str, float, float, float]]) -> pdfium.PdfDocument:
+    """Одна страница 600×400 с произвольным числом отдельных BT/Tj/ET: (text, size, x, y)."""
+    stream = "\n".join(
+        f"BT /F1 {size} Tf {x} {y} Td ({text}) Tj ET" for text, size, x, y in items
+    ).encode()
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 400] "
+        b"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        f"<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    buf = io.BytesIO()
+    buf.write(b"%PDF-1.4\n")
+    offsets = []
+    for i, obj in enumerate(objects, start=1):
+        offsets.append(buf.tell())
+        buf.write(f"{i} 0 obj\n".encode() + obj + b"\nendobj\n")
+    xref_offset = buf.tell()
+    buf.write(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode())
+    for off in offsets:
+        buf.write(f"{off:010d} 00000 n \n".encode())
+    buf.write(
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
+        f"startxref\n{xref_offset}\n%%EOF".encode()
+    )
+    return pdfium.PdfDocument(buf.getvalue())
+
+
+def test_merge_lines_joins_split_words_and_chars_but_keeps_table_columns():
+    """Побуквенный/пословный разрыв на одной строке склеивается, а далёкая колонка таблицы — нет."""
+    # Helvetica 12pt: 'H','e','l','l','o' вплотную (шаг ~7-9pt), затем 'World' через пробел (~5pt),
+    # затем табличная колонка '123.4' далеко справа (x=350).
+    doc = _build_multi_object_page(
+        [
+            ("Hel", 12, 20, 300),
+            ("lo", 12, 38, 300),
+            ("World", 12, 54, 300),
+            ("123.4", 12, 350, 300),
+        ]
+    )
+    try:
+        page = doc[0]
+        image = pdf_extract.render_page(page, dpi=200)
+        h, w = image.shape[:2]
+
+        merged = pdf_extract.extract_page_text_boxes(page, w, h, rng=random.Random(0))
+        assert [text for _, text in merged] == ["Hello World", "123.4"]
+
+        raw = pdf_extract.extract_page_text_boxes(
+            page, w, h, rng=random.Random(0), merge_lines=False
+        )
+        assert [text for _, text in raw] == ["Hel", "lo", "World", "123.4"]
+    finally:
+        doc.close()

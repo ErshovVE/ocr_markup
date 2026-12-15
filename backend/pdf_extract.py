@@ -29,6 +29,22 @@ TEXT_BOX_PAD_X_RANGE = (1, 3)  # слева и справа
 TEXT_BOX_PAD_Y_RANGE = (0, 2)  # сверху и снизу
 _RNG = random.Random()
 
+# Параметры склейки раздробленных PDF text-объектов в визуальные строки
+# (по мотивам ocr_library/document_processing/utils.py::merge_blocks, но в долях
+# высоты строки — инвариантно к DPI и кеглю):
+#   * _LINE_Y_OVERLAP_MIN — минимальная доля вертикального перекрытия для одной строки;
+#   * _LINE_MAX_X_GAP_MULT — потолок горизонтального зазора при группировке в строку;
+#   * _SPAN_MERGE_GAP_MULT — потолок зазора внутри строки (пробелы выравнивания по
+#     ширине склеиваются, а колонки таблиц и двухколоночная вёрстка остаются отдельно);
+#   * _SPAN_SPACE_GAP_MULT — зазор, выше которого между спанами без явного пробела
+#     вставляется пробел (ниже — склейка вплотную: разрыв посреди слова / побуквенно);
+#   * _MERGE_PASSES — число проходов для сильно раздробленных строк (как в ocr_library).
+_LINE_Y_OVERLAP_MIN = 0.5
+_LINE_MAX_X_GAP_MULT = 2.0
+_SPAN_MERGE_GAP_MULT = 1.0
+_SPAN_SPACE_GAP_MULT = 0.18
+_MERGE_PASSES = 3
+
 # Флаги шрифта PDF (FontDescriptor /Flags, ISO 32000-1 табл. 123), которые
 # pdfium отдаёт через FPDFText_GetFontInfo.
 _FONT_FLAG_ITALIC = 1 << 6
@@ -181,25 +197,149 @@ def _char_style(textpage: pdfium.PdfTextPage, index: int) -> TextStyle:
     )
 
 
+@dataclass
+class _RawSpan:
+    """Один непустой PDF text-объект до склейки в визуальную строку и без pad."""
+
+    x0: int
+    y0: int
+    x1: int
+    y1: int
+    text: str  # сырой текст с восстановленными дефисами (до .strip(), пробелы сохранены)
+    first_char: int
+    last_char: int
+    style: TextStyle
+    char_count: int
+
+
+def _merge_blocks_pass(
+    spans: List[_RawSpan],
+    textpage: pdfium.PdfTextPage,
+    merge_gap_mult: float = _SPAN_MERGE_GAP_MULT,
+) -> List[_RawSpan]:
+    """Один проход склейки соседних спанов в визуальные строки
+    (адаптация ocr_library/document_processing/utils.py::merge_blocks)."""
+    if len(spans) <= 1:
+        return spans
+
+    # 1. Группировка последовательных спанов в строки с сохранением исходного порядка.
+    lines: List[List[_RawSpan]] = []
+    current_line: List[_RawSpan] = [spans[0]]
+    for span in spans[1:]:
+        prev = current_line[-1]
+        ph = max(1, prev.y1 - prev.y0)
+        ch = max(1, span.y1 - span.y0)
+        min_h = min(ph, ch)
+        v_overlap = max(0, min(prev.y1, span.y1) - max(prev.y0, span.y0)) / min_h
+        v_near = abs(span.y0 - prev.y0) <= 0.4 * min_h and abs(span.y1 - prev.y1) <= 0.4 * min_h
+        h_dist = span.x0 - prev.x1
+        same_line = (v_overlap > _LINE_Y_OVERLAP_MIN or v_near) and (
+            -min_h <= h_dist <= min_h * _LINE_MAX_X_GAP_MULT
+        )
+        if same_line:
+            current_line.append(span)
+        else:
+            lines.append(current_line)
+            current_line = [span]
+    lines.append(current_line)
+
+    # 2. Внутри каждой строки сортировка по x0 и объединение близких спанов.
+    merged: List[_RawSpan] = []
+    for line in lines:
+        line.sort(key=lambda s: (s.x0, s.first_char))
+        groups: List[List[_RawSpan]] = [[line[0]]]
+        for span in line[1:]:
+            last = groups[-1][-1]
+            min_h = min(max(1, last.y1 - last.y0), max(1, span.y1 - span.y0))
+            gap = span.x0 - last.x1
+            if gap <= merge_gap_mult * min_h or (
+                last.text.endswith(" ") and gap <= min_h * _LINE_MAX_X_GAP_MULT
+            ):
+                groups[-1].append(span)
+            else:
+                groups.append([span])
+
+        for group in groups:
+            if len(group) == 1:
+                merged.append(group[0])
+                continue
+            parts: List[str] = [group[0].text]
+            for prev, nxt in zip(group, group[1:], strict=False):
+                min_h = min(max(1, prev.y1 - prev.y0), max(1, nxt.y1 - nxt.y0))
+                gap = nxt.x0 - prev.x1
+                has_space = parts[-1].endswith(" ") or nxt.text.startswith(" ")
+                if not has_space:
+                    between = ""
+                    if nxt.first_char > prev.last_char + 1:
+                        between = (
+                            textpage.get_text_range(
+                                prev.last_char + 1, nxt.first_char - prev.last_char - 1
+                            )
+                            or ""
+                        )
+                    if any(ch.isspace() for ch in between) or gap > _SPAN_SPACE_GAP_MULT * min_h:
+                        parts.append(" ")
+                parts.append(nxt.text)
+
+            dominant = max(group, key=lambda s: s.char_count)
+            merged.append(
+                _RawSpan(
+                    x0=min(s.x0 for s in group),
+                    y0=min(s.y0 for s in group),
+                    x1=max(s.x1 for s in group),
+                    y1=max(s.y1 for s in group),
+                    text="".join(parts),
+                    first_char=group[0].first_char,
+                    last_char=group[-1].last_char,
+                    style=dominant.style,
+                    char_count=sum(s.char_count for s in group),
+                )
+            )
+    return merged
+
+
+def _pad_box(
+    x0: int,
+    y0: int,
+    x1: int,
+    y1: int,
+    width: int,
+    height: int,
+    pad: Tuple[int, int, int, int],
+) -> List[List[int]]:
+    pad_left, pad_top, pad_right, pad_bottom = pad
+    px0 = max(0, x0 - pad_left)
+    py0 = max(0, y0 - pad_top)
+    px1 = min(width, x1 + pad_right)
+    py1 = min(height, y1 + pad_bottom)
+    return [[px0, py0], [px1, py0], [px1, py1], [px0, py1]]
+
+
 def extract_page_text_lines(
     page: pdfium.PdfPage,
     image_width: int,
     image_height: int,
     rng: Optional[random.Random] = None,
+    merge_lines: bool = True,
 ) -> List[TextLine]:
     """Строки текстового слоя страницы вместе с оформлением (шрифт, кегль,
     жирный, курсив) — для генераторов датасета, которым нужно знать, каким
     шрифтом напечатан каждый кроп (балансировка по шрифтам/кеглям/стилям).
 
+    При merge_lines=True (по умолчанию) соседние PDF text-объекты на одной
+    визуальной строке склеиваются (как merge_blocks в ocr_library), чтобы
+    born-digital PDF из Word/InDesign не резались на отдельные слова и буквы.
+    Колонки таблиц и многоколоночная вёрстка при этом остаются раздельными.
+
     Рамки и тексты — те же, что у extract_page_text_boxes (она построена на
     этой функции), с тем же порядком обращений к rng."""
     textpage = page.get_textpage()
     try:
-        result: List[TextLine] = []
+        spans: List[_RawSpan] = []
         for indices in _chars_by_text_object(textpage):
             chars = [textpage.get_text_range(i, 1) for i in indices]
-            text = _CONTROL_WS_RE.sub(" ", _restore_hyphens("".join(chars))).strip()
-            if not text:
+            raw_text = _CONTROL_WS_RE.sub(" ", _restore_hyphens("".join(chars)))
+            if not raw_text.strip():
                 continue
 
             # loose=True: рамка по ширине символа и высоте шрифта из самого PDF,
@@ -207,22 +347,53 @@ def extract_page_text_lines(
             # Пробелы/переводы строк в рамку не входят (у них нулевая высота).
             ink = [i for i, char in zip(indices, chars, strict=True) if char.strip()]
             boxes = [textpage.get_charbox(i, loose=True) for i in ink]
-            left = min(b[0] for b in boxes)
-            bottom = min(b[1] for b in boxes)
-            right = max(b[2] for b in boxes)
-            top = max(b[3] for b in boxes)
-
             rect = _pixel_rect(
                 page,
-                left,
-                bottom,
-                right,
-                top,
+                min(b[0] for b in boxes),
+                min(b[1] for b in boxes),
+                max(b[2] for b in boxes),
+                max(b[3] for b in boxes),
                 image_width,
                 image_height,
-                pad=_random_pad(rng or _RNG),
+                pad=(0, 0, 0, 0),
             )
-            result.append(TextLine(box=rect, text=text, style=_char_style(textpage, ink[0])))
+            spans.append(
+                _RawSpan(
+                    x0=rect[0][0],
+                    y0=rect[0][1],
+                    x1=rect[2][0],
+                    y1=rect[2][1],
+                    text=raw_text,
+                    first_char=ink[0],
+                    last_char=ink[-1],
+                    style=_char_style(textpage, ink[0]),
+                    char_count=len(ink),
+                )
+            )
+
+        if merge_lines and len(spans) > 1:
+            for _ in range(_MERGE_PASSES):
+                merged = _merge_blocks_pass(spans, textpage)
+                if len(merged) == len(spans):
+                    break
+                spans = merged
+
+        pad_rng = rng or _RNG
+        result: List[TextLine] = []
+        for span in spans:
+            text = span.text.strip()
+            if not text:
+                continue
+            rect = _pad_box(
+                span.x0,
+                span.y0,
+                span.x1,
+                span.y1,
+                image_width,
+                image_height,
+                _random_pad(pad_rng),
+            )
+            result.append(TextLine(box=rect, text=text, style=span.style))
 
         return result
     finally:
@@ -234,14 +405,14 @@ def extract_page_text_boxes(
     image_width: int,
     image_height: int,
     rng: Optional[random.Random] = None,
+    merge_lines: bool = True,
 ) -> List[Tuple[List[List[float]], str]]:
     """Извлекает текстовые боксы страницы PDF из текстового слоя (без OCR).
 
-    Группировка — по PDF text-объектам (аналог прежнего, не входящего в
-    сервис прототипа, см. predict.py::extract_text_pdf в корне репозитория).
-    Один PDF text-объект обычно соответствует одному вызову показа текста
-    (Tj/TJ) — на практике чаще всего строка или её часть, не гарантированная
-    построчная группировка, а лучшее доступное приближение.
+    Группировка — по PDF text-объектам с последующей склейкой соседних
+    объектов на одной визуальной строке (merge_lines=True, по мотивам
+    ocr_library::merge_blocks). Колонки таблиц с большим горизонтальным зазором
+    остаются отдельными боксами.
 
     Возвращает список (box, text), box — [[x0,y0],[x1,y0],[x1,y1],[x0,y1]]
     в пиксельных координатах изображения, отрендеренного через render_page()
@@ -254,7 +425,9 @@ def extract_page_text_boxes(
     """
     return [
         (line.box, line.text)
-        for line in extract_page_text_lines(page, image_width, image_height, rng)
+        for line in extract_page_text_lines(
+            page, image_width, image_height, rng, merge_lines=merge_lines
+        )
     ]
 
 
