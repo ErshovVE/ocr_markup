@@ -1,6 +1,11 @@
 import pytest
 
-from backend.labels import load_alphabet, normalize_label, out_of_alphabet
+from backend.labels import (
+    fix_mixed_script_homoglyphs,
+    load_alphabet,
+    normalize_label,
+    out_of_alphabet,
+)
 from backend.pipeline import _finalize_line
 
 
@@ -22,6 +27,23 @@ def test_normalize_label_serbian_nfc_eth_digraphs_and_nbsp():
     # NFD c+U+030C -> č, исландская Ð -> Đ, лигатуры диграфов Ǆ/ǅ/ǆ Ǉ/ǈ/ǉ Ǌ/ǋ/ǌ, NBSP -> пробел
     raw = "c\u030c\u00a0\u00d0 \u01c4 \u01c5 \u01c6 \u01c7 \u01c8 \u01c9 \u01ca \u01cb \u01cc"
     assert normalize_label(raw) == "č Đ DŽ Dž dž LJ Lj lj NJ Nj nj"
+
+
+def test_fix_mixed_script_homoglyphs_serbian_and_russian():
+    # Реальный пример из sr/tehnis: латинские e/o в кириллических словах (в т.ч. «којe» из одних двойников)
+    raw = "жиг се ставља на место којe је предвиђенo за жигосање"
+    assert fix_mixed_script_homoglyphs(raw) == "жиг се ставља на место које је предвиђено за жигосање"
+
+    # Сербская латиница с кириллической «ј» / «а» / «о»
+    assert fix_mixed_script_homoglyphs("havariја и Novčаne") == "havarija и Novčane"
+    assert fix_mixed_script_homoglyphs("aдминистрaтивнo koнтакт") == "административно контакт"
+
+    # Односкриптовые слова и технические единицы внутри кириллической строки не трогаются
+    tech = "В ≤ 0,1 mT, 23 °C, 30 kHz — 6 GHz, Прилог A"
+    assert fix_mixed_script_homoglyphs(tech) == tech
+
+    # Слова с однозначными буквами обоих скриптов не портятся молча
+    assert fix_mixed_script_homoglyphs("tелефон") == "tелефон"
 
 
 def test_load_alphabet_one_symbol_per_line(tmp_path):
