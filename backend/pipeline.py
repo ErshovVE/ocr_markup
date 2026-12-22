@@ -399,7 +399,12 @@ def _write_text_layer_page(
                 if degraded:
                     img_crop = noisy_crop
             crop_relative, _ = writer.save_line(
-                img_crop, "good", text, diverged=False, on_line_done=callbacks.on_line_done
+                img_crop,
+                "good",
+                text,
+                diverged=False,
+                degraded=bool(degraded),
+                on_line_done=callbacks.on_line_done,
             )
             if noisy_image is not None:
                 writer.write_degrade(

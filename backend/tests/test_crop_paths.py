@@ -70,11 +70,16 @@ def test_save_crop_creates_parent_dirs_and_writes_file(tmp_path):
 
 def test_save_crop_is_pixel_exact_lossless_webp(tmp_path):
     absolute = str(tmp_path / "crops" / "0" / "image_00001.webp")
+    deg_path = str(tmp_path / "crops" / "0" / "image_00002.webp")
     crop = np.random.default_rng(0).integers(0, 256, (20, 60, 3), dtype=np.uint8)
 
     _save_crop(crop, absolute)
+    _save_crop(crop, deg_path, degraded=True)
 
+    assert open(absolute, "rb").read()[12:16] == b"VP8L"
     assert (np.array(Image.open(absolute).convert("RGB")) == crop).all()
+    assert open(deg_path, "rb").read()[12:16] == b"VP8 "
+    assert os.path.getsize(deg_path) < os.path.getsize(absolute)
 
 
 def test_list_input_files_matches_extensions_case_insensitively_and_sorts(tmp_path):

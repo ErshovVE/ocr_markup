@@ -110,10 +110,20 @@ def crop_paths(img_count: int, output_dir: str) -> Tuple[str, str]:
     return relative, absolute
 
 
-def save_crop(img_crop: np.ndarray, absolute_path: str) -> None:
-    """Сохраняет кроп в WebP без потерь (lossless=True, quality=100)."""
+# На чистых страницах lossless WebP компактнее lossy (~4.3 против 6–7 КБ) и не
+# мылит мелкие буквы. На деградированных (Augraphy: зерно/шум бумаги) lossless
+# раздувает кроп в 2–5 раз, поэтому для degraded=True используем lossy quality=90.
+WEBP_DEGRADED_QUALITY = 90
+
+
+def save_crop(img_crop: np.ndarray, absolute_path: str, *, degraded: bool = False) -> None:
+    """Сохраняет кроп в WebP: чистый — lossless, деградированный — lossy quality=90."""
     os.makedirs(os.path.dirname(absolute_path), exist_ok=True)
-    Image.fromarray(img_crop).save(absolute_path, "WEBP", lossless=True, quality=100)
+    img = Image.fromarray(img_crop)
+    if degraded:
+        img.save(absolute_path, "WEBP", lossless=False, quality=WEBP_DEGRADED_QUALITY, method=4)
+    else:
+        img.save(absolute_path, "WEBP", lossless=True, quality=100)
 
 
 def dataset_line(crop_relative: str, text: str, crop: np.ndarray, append_crop_size: bool) -> str:
@@ -287,20 +297,24 @@ class DatasetWriter:
         text: str,
         *,
         diverged: bool = False,
+        degraded: bool = False,
         on_line_done: Optional[Callable[[str, bool], None]] = None,
         debug_record: Optional[dict] = None,
     ) -> Tuple[str, str]:
         """Выделяет путь кропа, сохраняет WebP, пишет TSV/debug и уведомляет on_line_done.
         Возвращает (crop_relative, итоговый bucket)."""
         crop_relative, crop_absolute = self.allocate_crop_path()
+        save_kwargs = {"degraded": True} if degraded else {}
         if self._pool is not None:
             # Backpressure: ограничиваем число кропов в очереди, чтобы не раздувать RAM.
             while len(self._pending) >= self._max_pending:
                 self._pending.popleft().result()
             # copy() отвязывает кроп от буфера целой страницы (12+ МБ), позволяя GC сразу освободить её.
-            self._pending.append(self._pool.submit(save_crop, img_crop.copy(), crop_absolute))
+            self._pending.append(
+                self._pool.submit(save_crop, img_crop.copy(), crop_absolute, **save_kwargs)
+            )
         else:
-            save_crop(img_crop, crop_absolute)
+            save_crop(img_crop, crop_absolute, **save_kwargs)
         final_bucket = self.write_line(bucket, crop_relative, text, img_crop)
         if on_line_done:
             on_line_done(final_bucket, diverged)
